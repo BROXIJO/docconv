@@ -15,3 +15,7 @@ build/app.png
 
 # модели OCR — чужие данные, см. third_party/README.txt
 third_party/tessdata/
+
+# Electron и тестовые наборы страниц
+studio/node_modules/
+tests/pages/

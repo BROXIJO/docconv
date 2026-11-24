@@ -12,6 +12,24 @@ Python 3.12, PyMuPDF (AGPL), python-docx/openpyxl, fontTools, Tesseract OCR, Lib
 | 3. Экспорт DOCX/XLSX + проверка наложением | готово: `docconv/docx_writer.py`, `xlsx_writer.py`, `verify.py` |
 | 4. Редактор и интерфейс (PySide6) | готово: `app/`, операции правки — `docconv/editing.py` |
 
+## DocConv Studio — редактор PDF (в разработке, ветка 2.x)
+
+Интерфейс на Electron + pdf.js (`studio/`), операции с документами — Python-ядро `docconv/core`
+(построчный JSON через stdin/stdout). Документ — список ссылок на страницы PDF/DOCX/XLSX/изображений;
+все изменения — команды с отменой (500 шагов).
+
+```powershell
+cd studio; .\node_modules\electron\dist\electron.exe .                                   # запуск
+.\node_modules\electron\dist\electron.exe . --test-scenario=..\out\studio\metrics.json   # замеры
+cd ..; .\.venv\Scripts\python.exe tests\test_core_pages.py                                # ядро
+```
+
+Готово (этап «ядро»): открытие PDF/DOCX/XLSX/изображений, вкладки, миниатюры с ленивой отрисовкой и кэшем,
+плавное перетаскивание одной и нескольких страниц, перенос в другой документ через вкладку, файлы из
+проводника, поворот, удаление, дублирование, пустые страницы и разделители, извлечение, объединение,
+разбиение (диапазоны, каждые N, закладки, фраза, размер, постранично), страница «Содержание», экспорт
+в DOCX/XLSX с фиксированной версткой.
+
 ## Быстрый старт
 
 ```powershell

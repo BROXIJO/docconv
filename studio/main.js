@@ -1,0 +1,177 @@
+// Основной процесс: окно, протоколы app:// (интерфейс) и docfile:// (документы с Range),
+// Python-ядро (JSON Lines), диалоги, режим автоматических замеров (--test-scenario=путь.json).
+const { app, BrowserWindow, ipcMain, dialog, protocol, net, shell } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { spawn } = require('child_process');
+const { Readable } = require('stream');
+const { pathToFileURL } = require('url');
+const readline = require('readline');
+
+const ROOT = path.resolve(__dirname, '..');
+const UI = path.join(__dirname, 'renderer');
+const PDFJS = path.join(__dirname, 'node_modules', 'pdfjs-dist');
+const TEST_OUT = (process.argv.find(a => a.startsWith('--test-scenario=')) || '').split('=').slice(1).join('=');
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
+  { scheme: 'docfile', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+]);
+
+// ------------------------------------------------------------------ Python-ядро
+class Core {
+  constructor() { this.seq = 0; this.wait = new Map(); this.start(); }
+  start() {
+    const py = process.env.DOCCONV_PYTHON || path.join(ROOT, '.venv', 'Scripts', 'python.exe');
+    this.proc = spawn(py, ['-m', 'docconv.core'], {
+      cwd: ROOT, windowsHide: true,
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+    });
+    this.ready = new Promise(res => { this._ready = res; });
+    readline.createInterface({ input: this.proc.stdout }).on('line', line => this.onLine(line));
+    readline.createInterface({ input: this.proc.stderr }).on('line', line => log('[core] ' + line));
+    this.proc.on('exit', code => {
+      log(`[core] завершилось с кодом ${code}`);
+      for (const [, w] of this.wait) w.reject(new Error('Ядро остановилось; перезапуск'));
+      this.wait.clear();
+      if (!app.isQuitting) setTimeout(() => this.start(), 500);
+    });
+  }
+  onLine(line) {
+    let msg; try { msg = JSON.parse(line); } catch { return log('[core?] ' + line); }
+    if (msg.event === 'ready') return this._ready(msg);
+    if (msg.event) return broadcast('core-event', msg);
+    const w = this.wait.get(msg.id); if (!w) return;
+    this.wait.delete(msg.id);
+    if (msg.error) return w.reject(Object.assign(new Error(msg.error.message), { kind: msg.error.kind }));
+    const r = msg.result;
+    // списки и простые значения — как есть; к объектам добавляем время выполнения в ядре
+    w.resolve(r && typeof r === 'object' && !Array.isArray(r) ? { ...r, _ms: msg.ms } : r);
+  }
+  async call(method, params) {
+    await this.ready;
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      this.wait.set(id, { resolve, reject });
+      this.proc.stdin.write(JSON.stringify({ id, method, params }) + '\n');
+    });
+  }
+}
+
+const logFile = path.join(process.env.LOCALAPPDATA || app.getPath('temp'), 'docconv', 'studio.log');
+fs.mkdirSync(path.dirname(logFile), { recursive: true });
+function log(s) { try { fs.appendFileSync(logFile, `${new Date().toISOString()} ${s}\n`); } catch {} }
+function broadcast(ch, msg) { for (const w of BrowserWindow.getAllWindows()) w.webContents.send(ch, msg); }
+
+// ------------------------------------------------------------------ протоколы
+function contentType(p) {
+  return { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
+    '.svg': 'image/svg+xml', '.json': 'application/json', '.wasm': 'application/wasm', '.pdf': 'application/pdf',
+    '.bcmap': 'application/octet-stream', '.pfb': 'application/octet-stream', '.ttf': 'font/ttf' }[path.extname(p).toLowerCase()]
+    || 'application/octet-stream';
+}
+
+function serveFile(file, req) {
+  let st;
+  try { st = fs.statSync(file); } catch { return new Response('not found', { status: 404 }); }
+  const range = req.headers.get('range');
+  const headers = { 'Content-Type': contentType(file), 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
+  if (range) {                                  // pdf.js читает большие файлы кусками
+    const m = /bytes=(\d*)-(\d*)/.exec(range);
+    let start = m[1] ? +m[1] : 0, end = m[2] ? +m[2] : st.size - 1;
+    if (!m[1]) { start = Math.max(0, st.size - +m[2]); end = st.size - 1; }
+    end = Math.min(end, st.size - 1);
+    return new Response(Readable.toWeb(fs.createReadStream(file, { start, end })), {
+      status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': String(end - start + 1) } });
+  }
+  if (req.method === 'HEAD') return new Response(null, { status: 200, headers: { ...headers, 'Content-Length': String(st.size) } });
+  return new Response(Readable.toWeb(fs.createReadStream(file)), { status: 200, headers: { ...headers, 'Content-Length': String(st.size) } });
+}
+
+function registerProtocols() {
+  protocol.handle('app', req => {
+    const u = new URL(req.url);
+    const rel = decodeURIComponent(u.pathname).replace(/^\/+/, '');
+    const base = u.host === 'pdfjs' ? PDFJS : UI;
+    const file = path.normalize(path.join(base, rel));
+    if (!file.startsWith(base)) return new Response('forbidden', { status: 403 });
+    return serveFile(file, req);
+  });
+  protocol.handle('docfile', req => {
+    const u = new URL(req.url);                 // docfile://f/<закодированный путь>
+    const file = decodeURIComponent(u.pathname.slice(1));
+    return serveFile(file, req);
+  });
+}
+
+// ------------------------------------------------------------------ окно
+let core, win;
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1560, height: 980, minWidth: 980, minHeight: 640, show: false, backgroundColor: '#F3F4F6',
+    title: 'DocConv Studio', autoHideMenuBar: true,
+    icon: path.join(ROOT, 'build', 'app.ico'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false,
+      backgroundThrottling: false, spellcheck: false },
+  });
+  win.setMenuBarVisibility(false);
+  win.loadURL('app://ui/index.html' + (TEST_OUT ? '?test=1' : ''));
+  win.once('ready-to-show', () => { win.show(); if (TEST_OUT) win.focus(); });
+  win.webContents.on('console-message', (e) => {
+    const { level, message, sourceId, lineNumber } = e;
+    if (level === 'error' || level === 3) { errors.push(`${message} (${sourceId}:${lineNumber})`); log('[ui] ' + message); }
+  });
+  win.webContents.on('render-process-gone', (_e, d) => { errors.push('renderer gone: ' + d.reason); log('renderer gone ' + d.reason); });
+  win.on('close', e => {
+    if (win.forceClose || TEST_OUT) return;
+    e.preventDefault();
+    win.webContents.send('app-close-request');
+  });
+}
+const errors = [];
+
+app.whenReady().then(() => {
+  registerProtocols();
+  core = new Core();
+  createWindow();
+});
+app.on('before-quit', () => { app.isQuitting = true; try { core.proc.stdin.write('{"method":"shutdown"}\n'); } catch {} });
+app.on('window-all-closed', () => app.quit());
+
+// ------------------------------------------------------------------ IPC
+ipcMain.handle('core', (_e, method, params) => core.call(method, params));
+ipcMain.handle('dialog:open', async (_e, opts) => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], ...opts });
+  return r.canceled ? [] : r.filePaths;
+});
+ipcMain.handle('dialog:save', async (_e, opts) => {
+  const r = await dialog.showSaveDialog(win, opts);
+  return r.canceled ? null : r.filePath;
+});
+ipcMain.handle('dialog:dir', async (_e, opts) => {
+  const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], ...opts });
+  return r.canceled ? null : r.filePaths[0];
+});
+ipcMain.handle('shell:show', (_e, p) => shell.showItemInFolder(p));
+ipcMain.handle('app:close-confirmed', () => { win.forceClose = true; win.close(); });
+ipcMain.handle('app:info', () => ({ test: !!TEST_OUT, root: ROOT, version: require('./package.json').version }));
+
+// ---- автоматические замеры: настоящие события мыши и снимки окна
+ipcMain.handle('test:mouse', async (_e, events) => {
+  for (const ev of events) {
+    if (ev.wait) { await new Promise(r => setTimeout(r, ev.wait)); continue; }
+    win.webContents.sendInputEvent(ev);
+  }
+});
+ipcMain.handle('test:shot', async (_e, name) => {
+  const img = await win.webContents.capturePage();
+  const dir = path.join(ROOT, 'out', 'studio');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, name), img.toPNG());
+});
+ipcMain.handle('test:done', (_e, report) => {
+  report.console_errors = errors;
+  fs.mkdirSync(path.dirname(TEST_OUT), { recursive: true });
+  fs.writeFileSync(TEST_OUT, JSON.stringify(report, null, 1), 'utf-8');
+  setTimeout(() => app.exit(0), 200);
+});

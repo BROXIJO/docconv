@@ -1,0 +1,487 @@
+// Приложение: вкладки документов, панель инструментов, операции со страницами, горячие клавиши.
+import { icon } from './icons.js';
+import { Doc, RotateCmd, blankPage, deleteCmd, duplicateCmd, insertCmd, pageRef, separatorPage } from './model.js';
+import { forget } from './pdf.js';
+import { ThumbPanel } from './thumbs.js';
+import { $, busy, confirm, dialog, field, fmtSize, h, plural, prompt, toast, withBusy } from './ui.js';
+import { Viewer } from './viewer.js';
+
+const host = window.host;
+const OPEN_FILTERS = [
+  { name: 'Документы и изображения', extensions: ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'odt', 'ods', 'rtf', 'pptx', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'gif', 'webp'] },
+  { name: 'PDF', extensions: ['pdf'] }, { name: 'Word', extensions: ['docx', 'doc'] }, { name: 'Excel', extensions: ['xlsx', 'xls'] },
+  { name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'gif', 'webp'] },
+];
+
+class App {
+  constructor() {
+    this.docs = [];
+    this.active = null;
+    this.buildShell();
+    this.thumbs = new ThumbPanel($('#thumbs-scroll'), this);
+    this.viewer = new Viewer($('#viewer'), this);
+    this.bindKeys();
+    this.bindDrop();
+    host.onCoreEvent(ev => { if (ev.event === 'progress') busy.progress(ev.done, ev.total, ev.text); });
+    host.onCloseRequest(() => this.requestClose());
+    this.applyTheme(localStorage.getItem('theme') || 'light');
+    this.refresh();
+  }
+
+  // ================================================================ оболочка
+  buildShell() {
+    const b = (ic, tip, fn, opts = {}) => {
+      const el = h('button', { class: `tool ${opts.cls || ''}`, title: tip, 'data-act': opts.act || '', onclick: fn, html: icon(ic, 18) + (opts.label ? `<span>${opts.label}</span>` : '') });
+      return el;
+    };
+    const sep = () => h('span', { class: 'sep' });
+    this.tabsEl = h('div', { class: 'tabs', role: 'tablist' });
+    const exportMenu = h('div', { class: 'menu' },
+      h('button', { onclick: () => this.exportAs('docx'), html: icon('word', 18) + '<span>Word (.docx), фиксированная верстка</span>' }),
+      h('button', { onclick: () => this.exportAs('xlsx'), html: icon('excel', 18) + '<span>Excel (.xlsx)</span>' }),
+      h('button', { onclick: () => this.saveAs(), html: icon('pdf', 18) + '<span>PDF…</span>' }));
+    $('#topbar').append(
+      h('div', { class: 'brand', html: icon('logo', 26) }),
+      this.tabsEl,
+      h('button', { class: 'tab-add', title: 'Открыть (Ctrl+O)', onclick: () => this.openDialog(), html: icon('plus', 16) }),
+      h('div', { class: 'spacer' }),
+      b('moon', 'Тема (Ctrl+Shift+L)', () => this.toggleTheme(), { act: 'theme' }),
+      h('button', { class: 'btn', 'data-need': 'doc', onclick: () => this.save(), html: icon('save', 16) + '<span>Сохранить</span>', title: 'Сохранить PDF (Ctrl+S)' }),
+      h('div', { class: 'dropdown' }, h('button', { class: 'btn primary', 'data-need': 'doc', onclick: e => e.currentTarget.parentElement.classList.toggle('open'), html: icon('download', 16) + '<span>Экспорт</span>' + icon('chevron-down', 14) }), exportMenu));
+    document.addEventListener('click', e => { if (!e.target.closest('.dropdown')) document.querySelectorAll('.dropdown.open').forEach(d => d.classList.remove('open')); });
+    $('#toolbar').append(
+      b('open', 'Открыть (Ctrl+O)', () => this.openDialog(), { label: 'Открыть' }),
+      b('merge', 'Добавить файлы в документ — объединение (Ctrl+Shift+I)', () => this.addFilesDialog(), { label: 'Объединить', act: 'doc' }),
+      sep(),
+      b('undo', 'Отменить (Ctrl+Z)', () => this.undo(), { act: 'undo' }),
+      b('redo', 'Повторить (Ctrl+Y)', () => this.redo(), { act: 'redo' }),
+      sep(),
+      b('rotate-l', 'Повернуть против часовой (Ctrl+Shift+−)', () => this.rotate(-90), { act: 'sel' }),
+      b('rotate-r', 'Повернуть по часовой (Ctrl+Shift++)', () => this.rotate(90), { act: 'sel' }),
+      b('copy', 'Дублировать (Ctrl+D)', () => this.duplicate(), { act: 'sel' }),
+      b('trash', 'Удалить страницы (Delete)', () => this.remove(), { act: 'sel' }),
+      sep(),
+      b('page-plus', 'Пустая страница после выделенной (Ctrl+Shift+N)', () => this.insertBlank(), { act: 'doc' }),
+      b('divider', 'Разделитель раздела', () => this.insertSeparator(), { act: 'doc' }),
+      b('toc', 'Страница «Содержание» по закладкам', () => this.insertToc(), { act: 'doc' }),
+      sep(),
+      b('extract', 'Извлечь выделенные страницы в файл', () => this.extract(), { label: 'Извлечь', act: 'sel' }),
+      b('split', 'Разбить документ на файлы', () => this.splitDialog(), { label: 'Разбить', act: 'doc' }),
+      h('div', { class: 'spacer' }),
+      b('zoom-out', 'Уменьшить (Ctrl+−)', () => this.viewer.zoomBy(1 / 1.2), { act: 'doc' }),
+      h('button', { class: 'tool zoom-label', id: 'zoom-label', title: 'Натуральный размер (Ctrl+0)', onclick: () => this.viewer.setZoom(1), 'data-act': 'doc' }, '100 %'),
+      b('zoom-in', 'Увеличить (Ctrl+=)', () => this.viewer.zoomBy(1.2), { act: 'doc' }),
+      b('fit', 'По ширине (Ctrl+1)', () => this.viewer.fitWidth(), { act: 'doc' }));
+    // стартовый экран
+    $('#welcome').append(
+      h('div', { class: 'welcome-card' },
+        h('h1', {}, 'DocConv Studio'),
+        h('p', { class: 'muted' }, 'PDF, Word, Excel и изображения — это страницы: перетаскивайте, объединяйте, разбивайте. Экспорт в DOCX/XLSX с сохранением верстки.'),
+        h('div', { class: 'dropzone', id: 'dropzone' },
+          h('div', { class: 'badge', html: icon('upload', 30) }),
+          h('h2', {}, 'Перетащите файлы сюда'),
+          h('p', { class: 'muted' }, 'PDF, DOCX, XLSX, PNG, JPG, TIFF — несколько файлов откроются вкладками'),
+          h('button', { class: 'btn primary big', onclick: () => this.openDialog(), html: icon('open', 18) + '<span>Выбрать файлы</span>' }),
+          h('span', { class: 'hint' }, 'Ctrl+O'))));
+  }
+
+  // ================================================================ вкладки
+  renderTabs() {
+    this.tabsEl.replaceChildren(...this.docs.map(d => {
+      const t = h('div', { class: `tab ${d === this.active ? 'active' : ''}`, role: 'tab', 'data-id': d.id, title: d.path || d.title,
+        onclick: e => { if (!e.target.closest('.tab-x')) this.activate(d); },
+        onauxclick: e => { if (e.button === 1) this.closeDoc(d); } },
+        h('span', { class: 'tab-ic', html: icon('file', 15) }),
+        h('span', { class: 'tab-title' }, d.title),
+        d.history.dirty ? h('span', { class: 'dot', title: 'Есть несохранённые изменения' }) : null,
+        h('button', { class: 'tab-x', title: 'Закрыть (Ctrl+W)', html: icon('x', 13), onclick: () => this.closeDoc(d) }));
+      return t;
+    }));
+  }
+  activate(doc) {
+    if (!doc || doc === this.active) return;
+    this.active = doc;
+    this.thumbs.setDoc(doc);
+    this.viewer.setDoc(doc);
+    this.refresh();
+  }
+  addDoc(doc) {
+    this.docs.push(doc);
+    doc.on(cmd => {
+      this.viewer.doc === doc && this.viewer.layout();
+      this.thumbs.doc === doc && this.thumbs.render();
+      this.refresh();
+      if (cmd && cmd.label && cmd.toast !== false && doc === this.active) this.status(cmd.label);
+    });
+    this.activate(doc);
+  }
+  async closeDoc(doc) {
+    if (doc.history.dirty) {
+      const r = await dialog({ title: 'Несохранённые изменения', body: h('p', {}, `Сохранить изменения в «${doc.title}»?`), ok: 'Сохранить', cancel: 'Не сохранять' });
+      if (r) { if (!await this.save(doc)) return; }
+    }
+    const i = this.docs.indexOf(doc);
+    this.docs.splice(i, 1);
+    if (this.active === doc) { this.active = null; this.activate(this.docs[Math.min(i, this.docs.length - 1)]); }
+    if (!this.docs.length) { this.thumbs.setDoc(null); this.viewer.setDoc(null); }
+    this.refresh();
+  }
+
+  // ================================================================ состояние кнопок и строка состояния
+  refresh() {
+    const d = this.active;
+    document.body.classList.toggle('has-doc', !!d);
+    const sel = d ? d.selection.size : 0;
+    for (const el of document.querySelectorAll('[data-act]')) {
+      const a = el.dataset.act;
+      el.disabled = a === 'doc' ? !d : a === 'sel' ? !sel : a === 'undo' ? !d?.history.canUndo : a === 'redo' ? !d?.history.canRedo : false;
+    }
+    for (const el of document.querySelectorAll('[data-need="doc"]')) el.disabled = !d;
+    this.renderTabs();
+    $('#st-pages').textContent = d ? `${d.pages.length} ${plural(d.pages.length, 'страница', 'страницы', 'страниц')}` : '';
+    $('#st-sel').textContent = sel ? `выделено: ${sel}` : '';
+    $('#st-hist').textContent = d ? `шагов отмены: ${d.history.undoStack.length}/${d.history.limit}` : '';
+    document.title = d ? `${d.title}${d.history.dirty ? ' •' : ''} — DocConv Studio` : 'DocConv Studio';
+    $('#doc-count').textContent = d ? d.pages.length : '';
+  }
+  status(text) { $('#st-msg').textContent = text; clearTimeout(this._st); this._st = setTimeout(() => { $('#st-msg').textContent = ''; }, 4000); }
+  onCurrentPage(i, uid) {
+    $('#st-cur').textContent = this.active ? `стр. ${i + 1} из ${this.active.pages.length}` : '';
+    this.thumbs.render();
+  }
+  onZoom(z) { const l = $('#zoom-label'); if (l) l.textContent = `${Math.round(z * 100)} %`; }
+
+  // ================================================================ выделение
+  select(doc, uids, focus, opts = {}) {
+    doc.selection = new Set(uids);
+    if (focus && !opts.fromViewer) this.thumbs.scrollToUid(focus);
+    if (focus && opts.fromViewer) this.thumbs.scrollToUid(focus);
+    this.thumbs.render(); this.viewer.render(); this.refresh();
+  }
+  toggleSelect(doc, uid) {
+    doc.selection.has(uid) ? doc.selection.delete(uid) : doc.selection.add(uid);
+    this.thumbs.render(); this.viewer.render(); this.refresh();
+  }
+  selectRange(doc, a, b) {
+    const i = doc.indexOf(a), j = doc.indexOf(b);
+    const [s, e] = i < j ? [i, j] : [j, i];
+    this.select(doc, doc.pages.slice(s, e + 1).map(p => p.uid), b);
+  }
+  selectedUids() { const d = this.active; return d ? d.pages.filter(p => d.selection.has(p.uid)).map(p => p.uid) : []; }
+  insertIndex() {
+    const d = this.active;
+    const sel = this.selectedUids();
+    if (sel.length) return d.indexOf(sel[sel.length - 1]) + 1;
+    const cur = this.viewer.currentUid ? d.indexOf(this.viewer.currentUid) : -1;
+    return cur >= 0 ? cur + 1 : d.pages.length;
+  }
+
+  // ================================================================ открытие и импорт
+  async openDialog() {
+    const paths = await host.openDialog({ title: 'Открыть', filters: OPEN_FILTERS });
+    if (paths.length) await this.openPaths(paths);
+  }
+  async importPages(path) {
+    const r = await host.core('import', { path });
+    const pages = r.sizes.map((s, i) => pageRef(r.path, i, s[0], s[1]));
+    return { r, pages };
+  }
+  async openPaths(paths) {
+    const opened = [];
+    await withBusy('Открытие', paths.length > 1 ? `${paths.length} файлов` : paths[0].split(/[\\/]/).pop(), async () => {
+      for (const p of paths) {
+        try {
+          const { r, pages } = await this.importPages(p);
+          const name = p.split(/[\\/]/).pop();
+          const doc = new Doc({ title: name.replace(/\.[^.]+$/, ''), path: r.converted ? null : p });
+          doc.sourceName = name;
+          doc.pages = pages;
+          doc.toc = (r.toc || []).filter(e => pages[e[2]]).map(([level, title, idx]) => ({ level, title, uid: pages[idx].uid }));
+          if (pages.length) doc.selection = new Set([pages[0].uid]);
+          this.addDoc(doc);
+          opened.push(doc);
+          if (r.converted) toast(`«${name}» открыт как страницы (преобразован в PDF). Сохранение — в новый PDF.`, 'info', 5000);
+        } catch (e) {
+          toast(`Не удалось открыть «${p.split(/[\\/]/).pop()}»: ${e.message}`, 'error', 7000);
+        }
+      }
+    });
+    return opened;
+  }
+  async addFilesDialog() {
+    if (!this.active) return;
+    const paths = await host.openDialog({ title: 'Добавить файлы в документ', filters: OPEN_FILTERS });
+    if (paths.length) await this.importInto(this.active, paths, this.insertIndex());
+  }
+  /** Объединение: страницы файлов вставляются в документ одним шагом истории. */
+  async importInto(doc, paths, index) {
+    const all = [], tocAdd = [];
+    await withBusy('Объединение', `${paths.length} ${plural(paths.length, 'файл', 'файла', 'файлов')}`, async () => {
+      for (const p of paths) {
+        try {
+          const { r, pages } = await this.importPages(p);
+          all.push(...pages);
+          tocAdd.push({ level: 1, title: p.split(/[\\/]/).pop().replace(/\.[^.]+$/, ''), uid: pages[0]?.uid });
+          for (const [level, title, idx] of r.toc || []) if (pages[idx]) tocAdd.push({ level: level + 1, title, uid: pages[idx].uid });
+        } catch (e) { toast(`«${p.split(/[\\/]/).pop()}»: ${e.message}`, 'error', 7000); }
+      }
+    });
+    if (!all.length) return;
+    doc.toc.push(...tocAdd.filter(t => t.uid));
+    doc.run(insertCmd(doc, index, all, `Объединение: +${all.length} ${plural(all.length, 'страница', 'страницы', 'страниц')}`));
+    this.activate(doc);
+    toast(`Добавлено ${all.length} ${plural(all.length, 'страница', 'страницы', 'страниц')} из ${paths.length} ${plural(paths.length, 'файла', 'файлов', 'файлов')}`, 'ok');
+    this.thumbs.scrollToUid(all[0].uid);
+  }
+  bindDrop() {
+    const zone = $('#dropzone');
+    window.addEventListener('dragover', e => {
+      if (![...e.dataTransfer.types].includes('Files')) return;
+      e.preventDefault(); document.body.classList.add('drop-hot'); zone?.classList.add('hot');
+    });
+    window.addEventListener('dragleave', e => { if (!e.relatedTarget) { document.body.classList.remove('drop-hot'); zone?.classList.remove('hot'); } });
+    window.addEventListener('drop', e => {
+      e.preventDefault(); document.body.classList.remove('drop-hot'); zone?.classList.remove('hot');
+      const paths = [...e.dataTransfer.files].map(f => host.pathFor(f)).filter(Boolean);
+      if (paths.length) this.openPaths(paths);                      // вне панели миниатюр — новыми вкладками
+    });
+  }
+
+  // ================================================================ перенос страниц между документами
+  dragOverTabs(x, y, panel) {
+    const el = document.elementFromPoint(x, y)?.closest('.tab');    for (const t of this.tabsEl.children) t.classList.toggle('drop-hover', t === el);
+    const doc = el && this.docs.find(d => d.id === el.dataset.id);
+    if (!doc || doc === panel.doc) { clearTimeout(this._tabT); this._tabDoc = null; return; }
+    if (this._tabDoc !== doc) {
+      this._tabDoc = doc;
+      clearTimeout(this._tabT);
+      this._tabT = setTimeout(() => {                               // задержали над вкладкой — открываем её
+        if (!panel.drag) return;
+        panel.drag.targetDoc = doc;
+        panel.drag.slot = doc.pages.length;
+        this.activate(doc);
+        this.status(`Отпустите страницы в нужном месте документа «${doc.title}»`);
+      }, 450);
+    }
+  }
+  dragEnded() { clearTimeout(this._tabT); this._tabDoc = null; for (const t of this.tabsEl.children) t.classList.remove('drop-hover'); }
+
+  // ================================================================ команды со страницами
+  undo() { const c = this.active?.history.undo(); if (c) this.status(`Отменено: ${c.label}`); }
+  redo() { const c = this.active?.history.redo(); if (c) this.status(`Повторено: ${c.label}`); }
+  rotate(delta) { const u = this.selectedUids(); if (u.length) this.active.run(new RotateCmd(this.active, u, delta)); }
+  duplicate() { const u = this.selectedUids(); if (u.length) this.active.run(duplicateCmd(this.active, u)); }
+  remove() {
+    const d = this.active, u = this.selectedUids();
+    if (!u.length) return;
+    if (u.length === d.pages.length) return toast('Нельзя удалить все страницы документа.', 'warn');
+    const next = d.pages[Math.min(d.indexOf(u[u.length - 1]) + 1, d.pages.length - 1)];
+    d.run(deleteCmd(d, u));
+    if (next && !u.includes(next.uid)) this.select(d, [next.uid], next.uid);
+    toast(`Удалено ${u.length} ${plural(u.length, 'страница', 'страницы', 'страниц')}`, 'info', 4000, { label: 'Вернуть', run: () => this.undo() });
+  }
+  async insertBlank() {
+    const d = this.active;
+    const ref = d.pages[Math.max(0, this.insertIndex() - 1)];
+    const sel = h('select', {},
+      h('option', { value: 'same' }, `Как соседняя (${Math.round(ref.w / 72 * 25.4)}×${Math.round(ref.h / 72 * 25.4)} мм)`),
+      h('option', { value: 'a4' }, 'A4 книжная'), h('option', { value: 'a4l' }, 'A4 альбомная'),
+      h('option', { value: 'a3l' }, 'A3 альбомная'));
+    const cnt = h('input', { type: 'number', min: 1, max: 500, value: 1 });
+    const r = await dialog({ title: 'Пустая страница', body: h('div', {}, field('Размер', sel), field('Количество', cnt)), ok: 'Вставить',
+      onOk: () => ({ size: sel.value, n: Math.max(1, Math.min(500, +cnt.value || 1)) }) });
+    if (!r) return;
+    const sz = { same: [ref.w, ref.h], a4: [595.28, 841.89], a4l: [841.89, 595.28], a3l: [1190.55, 841.89] }[r.size];
+    const pages = Array.from({ length: r.n }, () => blankPage(...sz));
+    d.run(insertCmd(d, this.insertIndex(), pages, r.n > 1 ? `Пустые страницы: ${r.n}` : 'Пустая страница'));
+  }
+  async insertSeparator() {
+    const d = this.active;
+    const title = await prompt('Разделитель раздела', 'Название раздела', `Раздел ${d.toc.filter(t => t.level === 1).length + 1}`);
+    if (!title) return;
+    const sel = this.selectedUids();
+    const at = sel.length ? d.indexOf(sel[0]) : this.insertIndex();
+    const ref = d.pages[Math.max(0, Math.min(at, d.pages.length - 1))];
+    const pg = separatorPage(title, ref?.w, ref?.h);
+    d.toc.push({ level: 1, title, uid: pg.uid });
+    d.run(insertCmd(d, at, [pg], `Разделитель «${title}»`));
+  }
+  tocSpec(doc, pages = doc.pages) {
+    const idx = new Map(pages.map((p, i) => [p.uid, i]));
+    return doc.toc.filter(t => idx.has(t.uid)).map(t => [t.level, t.title, idx.get(t.uid)]).sort((a, b) => a[2] - b[2]);
+  }
+  async insertToc() {
+    const d = this.active;
+    const body = d.pages.filter(p => !p.tocPage);
+    const toc = this.tocSpec(d, body);
+    if (!toc.length) return toast('В документе нет закладок. Добавьте разделители или объедините файлы — их названия станут закладками.', 'warn', 6000);
+    const r = await withBusy('Содержание', 'Создание страницы по закладкам', () => host.core('toc_pages', { toc, width: body[0].w, height: body[0].h }));
+    const pages = r.sizes.map((s, i) => pageRef(r.path, i, s[0], s[1], { tocPage: true }));
+    d.run(insertCmd(d, 0, pages, 'Страница «Содержание»'));
+    toast('Содержание добавлено. Ссылки на разделы расставятся при сохранении.', 'ok');
+  }
+
+  // ================================================================ сохранение, извлечение, разбиение, экспорт
+  savePlan(doc, pages = doc.pages) {
+    const hasToc = pages.some(p => p.tocPage);
+    const body = hasToc ? pages.filter(p => !p.tocPage) : pages;
+    return { pages: doc.spec(body), toc: this.tocSpec(doc, body), toc_page: hasToc };
+  }
+  async save(doc = this.active) {
+    if (!doc) return false;
+    if (!doc.path) return this.saveAs(doc);
+    return this.writePdf(doc, doc.path);
+  }
+  async saveAs(doc = this.active) {
+    if (!doc) return false;
+    const p = await host.saveDialog({ title: 'Сохранить PDF', defaultPath: (doc.path || doc.title) .replace(/\.[^.\\/]+$/, '') + '.pdf', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+    if (!p) return false;
+    return this.writePdf(doc, p);
+  }
+  async writePdf(doc, path) {
+    try {
+      const r = await withBusy('Сохранение', path.split(/[\\/]/).pop(), () => host.core('assemble', { ...this.savePlan(doc), out: path }));
+      if (r.remap && Object.keys(r.remap).length) this.remapSources(r.remap);
+      doc.path = path;
+      doc.title = path.split(/[\\/]/).pop().replace(/\.pdf$/i, '');
+      doc.history.markClean();
+      toast(`Сохранено: ${r.pages} ${plural(r.pages, 'страница', 'страницы', 'страниц')}, ${fmtSize(r.size)} за ${(r.seconds).toFixed(1).replace('.', ',')} с`, 'ok');
+      this.refresh();
+      return true;
+    } catch (e) { toast(`Не удалось сохранить: ${e.message}`, 'error', 8000); return false; }
+  }
+  /** Файл был перезаписан: ссылки на страницы (в документах и истории) — на снимок исходника. */
+  remapSources(map) {
+    for (const d of this.docs) {
+      const arrays = [d.pages];
+      for (const c of [...d.history.undoStack, ...d.history.redoStack]) { if (c.before) arrays.push(c.before); if (c.after) arrays.push(c.after); }
+      for (const arr of arrays) for (const p of arr) if (p.src && map[p.src]) p.src = map[p.src];
+    }
+    for (const old of Object.keys(map)) forget(old);
+  }
+  async extract() {
+    const d = this.active, u = this.selectedUids();
+    if (!u.length) return;
+    const pages = d.pages.filter(p => d.selection.has(p.uid));
+    const p = await host.saveDialog({ title: 'Извлечь страницы', defaultPath: `${d.title}_стр${d.indexOf(u[0]) + 1}${u.length > 1 ? `-${d.indexOf(u[u.length - 1]) + 1}` : ''}.pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+    if (!p) return;
+    try {
+      const r = await withBusy('Извлечение', `${u.length} стр.`, () => host.core('assemble', { ...this.savePlan(d, pages), out: p }));
+      toast(`Извлечено ${r.pages} стр. в «${p.split(/[\\/]/).pop()}»`, 'ok', 5000, { label: 'Показать', run: () => host.showInFolder(p) });
+    } catch (e) { toast(`Ошибка: ${e.message}`, 'error', 8000); }
+  }
+  async splitDialog() {
+    const d = this.active;
+    const modes = [
+      ['range', 'По диапазонам', 'Например: 1-10, 15, 20-'], ['every', 'Каждые N страниц', 'Число страниц в части'],
+      ['bookmarks', 'По закладкам', 'Уровень закладок (1 — разделы)'], ['text', 'По фразе', 'Новая часть с каждой страницы, где встречается фраза'],
+      ['size', 'По размеру файла', 'Максимальный размер части, МБ'], ['pages', 'На отдельные страницы', '']];
+    const sel = h('select', {}, ...modes.map(([v, t]) => h('option', { value: v }, t)));
+    const param = h('input', { type: 'text', value: '1-' });
+    const hint = h('span', { class: 'hint' }, modes[0][2]);
+    const regex = h('label', { class: 'check' }, h('input', { type: 'checkbox' }), 'регулярное выражение');
+    const defaults = { range: `1-${Math.ceil(d.pages.length / 2)}, ${Math.ceil(d.pages.length / 2) + 1}-`, every: '10', bookmarks: '1', text: 'Раздел', size: '10', pages: '' };
+    const sync = () => {
+      const m = modes.find(x => x[0] === sel.value);
+      hint.textContent = m[2]; param.value = defaults[sel.value];
+      param.disabled = sel.value === 'pages'; regex.style.display = sel.value === 'text' ? '' : 'none';
+    };
+    sel.onchange = sync; sync();
+    const dir = (d.path || '').replace(/[\\/][^\\/]*$/, '');
+    const out = h('input', { type: 'text', value: dir || '', placeholder: 'Папка для частей' });
+    const pick = h('button', { class: 'btn', onclick: async () => { const p = await host.dirDialog({ title: 'Папка для частей' }); if (p) out.value = p; } }, 'Обзор…');
+    const r = await dialog({ title: 'Разбить документ', ok: 'Разбить', body: h('div', {},
+      field('Способ', sel), h('label', { class: 'field' }, param, hint), regex,
+      field('Сохранить в папку', h('div', { class: 'row' }, out, pick))),
+      onOk: () => {
+        if (!out.value) { toast('Выберите папку для частей.', 'warn'); return false; }
+        let p = param.value;
+        if (sel.value === 'every' || sel.value === 'bookmarks') p = parseInt(p, 10);
+        if (sel.value === 'size') p = parseFloat(String(p).replace(',', '.'));
+        if (sel.value === 'text') p = { pattern: p, regex: regex.querySelector('input').checked };
+        return { mode: sel.value, param: p, out_dir: out.value };
+      } });
+    if (!r) return;
+    try {
+      const res = await withBusy('Разбиение', 'Подготовка', () => host.core('split', { pages: d.spec(d.pages.filter(p => !p.tocPage)), mode: r.mode, param: r.param, out_dir: r.out_dir, base: d.title }));
+      toast(`Готово: ${res.files.length} ${plural(res.files.length, 'файл', 'файла', 'файлов')} за ${res.seconds.toFixed(1).replace('.', ',')} с`, 'ok', 6000,
+        { label: 'Открыть папку', run: () => host.showInFolder(res.files[0].path) });
+      return res;
+    } catch (e) { toast(`Не удалось разбить: ${e.message}`, 'error', 8000); }
+  }
+  async exportAs(format) {
+    const d = this.active; if (!d) return;
+    document.querySelectorAll('.dropdown.open').forEach(x => x.classList.remove('open'));
+    const p = await host.saveDialog({ title: format === 'docx' ? 'Экспорт в Word' : 'Экспорт в Excel', defaultPath: `${d.title}.${format}`,
+      filters: [{ name: format === 'docx' ? 'Word' : 'Excel', extensions: [format] }] });
+    if (!p) return;
+    try {
+      const r = await withBusy('Экспорт', 'Анализ геометрии и сборка файла', () => host.core('export', { pages: d.spec(d.pages.filter(x => !x.tocPage)), out: p, format }));
+      const warns = (r.issues || []).filter(i => i.level !== 'info').length;
+      toast(`Экспорт готов${warns ? `, замечаний: ${warns}` : ''}`, warns ? 'warn' : 'ok', 6000, { label: 'Показать', run: () => host.showInFolder(p) });
+    } catch (e) { toast(`Экспорт не удался: ${e.message}`, 'error', 8000); }
+  }
+
+  // ================================================================ клавиатура, тема, закрытие
+  bindKeys() {
+    window.addEventListener('keydown', e => {
+      if (e.target.closest('input, textarea, select, .modal-back')) return;
+      const k = e.key, ctrl = e.ctrlKey || e.metaKey, d = this.active;
+      const keys = [
+        [ctrl && !e.shiftKey && k.toLowerCase() === 'o', () => this.openDialog()],
+        [ctrl && !e.shiftKey && k.toLowerCase() === 's', () => this.save()],
+        [ctrl && e.shiftKey && k.toLowerCase() === 's', () => this.saveAs()],
+        [ctrl && !e.shiftKey && k.toLowerCase() === 'z', () => this.undo()],
+        [ctrl && (k.toLowerCase() === 'y' || (e.shiftKey && k.toLowerCase() === 'z')), () => this.redo()],
+        [ctrl && k.toLowerCase() === 'a' && d, () => this.select(d, d.pages.map(p => p.uid))],
+        [ctrl && k.toLowerCase() === 'd' && d, () => this.duplicate()],
+        [ctrl && k.toLowerCase() === 'w' && d, () => this.closeDoc(d)],
+        [ctrl && k === 'Tab' && this.docs.length > 1, () => this.activate(this.docs[(this.docs.indexOf(d) + (e.shiftKey ? -1 : 1) + this.docs.length) % this.docs.length])],
+        [ctrl && e.shiftKey && (k === '+' || k === '=') && d, () => this.rotate(90)],
+        [ctrl && e.shiftKey && (k === '-' || k === '_') && d, () => this.rotate(-90)],
+        [ctrl && e.shiftKey && k.toLowerCase() === 'n' && d, () => this.insertBlank()],
+        [ctrl && e.shiftKey && k.toLowerCase() === 'i' && d, () => this.addFilesDialog()],
+        [ctrl && e.shiftKey && k.toLowerCase() === 'l', () => this.toggleTheme()],
+        [ctrl && !e.shiftKey && (k === '=' || k === '+') && d, () => this.viewer.zoomBy(1.2)],
+        [ctrl && !e.shiftKey && k === '-' && d, () => this.viewer.zoomBy(1 / 1.2)],
+        [ctrl && k === '0' && d, () => this.viewer.setZoom(1)],
+        [ctrl && k === '1' && d, () => this.viewer.fitWidth()],
+        [(k === 'Delete') && d, () => this.remove()],
+        [k === 'Escape', () => { this.thumbs.cancelDrag(); }],
+        [(k === 'ArrowDown' || k === 'ArrowRight' || k === 'PageDown') && d && !ctrl, () => this.step(1, e.shiftKey)],
+        [(k === 'ArrowUp' || k === 'ArrowLeft' || k === 'PageUp') && d && !ctrl, () => this.step(-1, e.shiftKey)],
+        [k === 'Home' && d, () => this.goTo(0)], [k === 'End' && d, () => this.goTo(d.pages.length - 1)],
+      ];
+      const hit = keys.find(([c]) => c);
+      if (hit) { e.preventDefault(); hit[1](); }
+    });
+  }
+  step(dir, extend) {
+    const d = this.active;
+    const cur = this.selectedUids().slice(-1)[0] || this.viewer.currentUid;
+    const i = Math.max(0, Math.min(d.pages.length - 1, d.indexOf(cur) + dir));
+    const uid = d.pages[i].uid;
+    if (extend) this.selectRange(d, this.thumbs.anchor || cur, uid); else { this.select(d, [uid], uid); this.thumbs.anchor = uid; }
+    this.viewer.scrollToUid(uid, false);
+  }
+  goTo(i) { const d = this.active; const uid = d.pages[i].uid; this.select(d, [uid], uid); this.viewer.scrollToUid(uid, false); }
+  applyTheme(t) {
+    document.documentElement.dataset.theme = t;
+    localStorage.setItem('theme', t);
+    const b = document.querySelector('[data-act="theme"]');
+    if (b) b.innerHTML = icon(t === 'dark' ? 'sun' : 'moon', 18);
+  }
+  toggleTheme() { this.applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); }
+  async requestClose() {
+    const dirty = this.docs.filter(d => d.history.dirty);
+    if (dirty.length) {
+      const r = await confirm('Несохранённые изменения', `Не сохранены: ${dirty.map(d => `«${d.title}»`).join(', ')}. Закрыть без сохранения?`, 'Закрыть', 'Отмена');
+      if (!r) return;
+    }
+    host.closeConfirmed();
+  }
+}
+
+window.app = new App();
+const info = await host.info();
+if (info.test) import('./test.js').then(m => m.run(window.app));
