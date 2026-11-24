@@ -1,0 +1,201 @@
+{
+ "page": {
+  "width_mm": 210,
+  "height_mm": 297
+ },
+ "texts": [
+  {
+   "text": "ООО «Ромашка»",
+   "x_mm": 25,
+   "baseline_mm": 20,
+   "width_mm": 38.503,
+   "font": "times_b",
+   "size_pt": 14
+  },
+  {
+   "text": "123456, г. Москва, ул. Примерная, д. 1, офис 101",
+   "x_mm": 25,
+   "baseline_mm": 26.0,
+   "width_mm": 66.049,
+   "font": "times",
+   "size_pt": 9
+  },
+  {
+   "text": "ИНН 7700000000  КПП 770001001",
+   "x_mm": 25,
+   "baseline_mm": 30.5,
+   "width_mm": 46.92,
+   "font": "times",
+   "size_pt": 9
+  },
+  {
+   "text": "тел.: +7 (495) 000-00-00",
+   "x_mm": 25,
+   "baseline_mm": 35.0,
+   "width_mm": 31.921,
+   "font": "times",
+   "size_pt": 9
+  },
+  {
+   "text": "Исх. № 125 от 15.03.2025",
+   "x_mm": 25,
+   "baseline_mm": 49,
+   "width_mm": 41.938,
+   "font": "times",
+   "size_pt": 11
+  },
+  {
+   "text": "Генеральному директору",
+   "x_mm": 130,
+   "baseline_mm": 49.0,
+   "width_mm": 45.417,
+   "font": "times",
+   "size_pt": 12
+  },
+  {
+   "text": "ООО «Василёк»",
+   "x_mm": 130,
+   "baseline_mm": 54.5,
+   "width_mm": 29.358,
+   "font": "times",
+   "size_pt": 12
+  },
+  {
+   "text": "П. П. Петрову",
+   "x_mm": 130,
+   "baseline_mm": 60.0,
+   "width_mm": 25.483,
+   "font": "times",
+   "size_pt": 12
+  },
+  {
+   "text": "УВЕДОМЛЕНИЕ",
+   "x_mm": 86.398,
+   "baseline_mm": 80,
+   "width_mm": 37.204,
+   "font": "times_b",
+   "size_pt": 13
+  },
+  {
+   "text": "Настоящим уведомляем, что в соответствии с п. 4.2 договора поставки № 17/2024 от",
+   "x_mm": 37.5,
+   "baseline_mm": 92,
+   "width_mm": 153.219,
+   "font": "times",
+   "size_pt": 12
+  },
+  {
+   "text": "10.01.2024 срок отгрузки продукции по спецификации № 3 переносится на 28.03.2025.",
+   "x_mm": 25,
+   "baseline_mm": 98.35,
+   "width_mm": 156.784,
+   "font": "times",
+   "size_pt": 12
+  },
+  {
+   "text": "Стоимость поставки остаётся неизменной и составляет 1 254 300,00 руб., в том числе",
+   "x_mm": 25,
+   "baseline_mm": 104.7,
+   "width_mm": 154.533,
+   "font": "times",
+   "size_pt": 12
+  },
+  {
+   "text": "НДС 20 % — 209 050,00 руб. Просим подтвердить согласие с изменением сроков в",
+   "x_mm": 25,
+   "baseline_mm": 111.05,
+   "width_mm": 150.29,
+   "font": "times",
+   "size_pt": 12
+  },
+  {
+   "text": "течение пяти рабочих дней с даты получения настоящего уведомления.",
+   "x_mm": 25,
+   "baseline_mm": 117.4,
+   "width_mm": 129.387,
+   "font": "times",
+   "size_pt": 12
+  },
+  {
+   "text": "Приносим извинения за доставленные неудобства.",
+   "x_mm": 37.5,
+   "baseline_mm": 125.75,
+   "width_mm": 91.728,
+   "font": "times",
+   "size_pt": 12
+  },
+  {
+   "text": "Генеральный директор",
+   "x_mm": 25,
+   "baseline_mm": 159.1,
+   "width_mm": 41.498,
+   "font": "times",
+   "size_pt": 12
+  },
+  {
+   "text": "И. И. Иванов",
+   "x_mm": 161.336,
+   "baseline_mm": 159.1,
+   "width_mm": 23.664,
+   "font": "times",
+   "size_pt": 12
+  },
+  {
+   "text": "Исп. Сидорова А. А.",
+   "x_mm": 25,
+   "baseline_mm": 275,
+   "width_mm": 27.853,
+   "font": "times",
+   "size_pt": 9
+  },
+  {
+   "text": "+7 (495) 000-00-01",
+   "x_mm": 25,
+   "baseline_mm": 279,
+   "width_mm": 25.07,
+   "font": "times",
+   "size_pt": 9
+  }
+ ],
+ "segments": [
+  {
+   "x0": 25,
+   "y0": 41,
+   "x1": 195,
+   "y1": 41,
+   "width_mm": 0.5,
+   "dashed": false
+  },
+  {
+   "x0": 100,
+   "y0": 160.09999999999997,
+   "x1": 145,
+   "y1": 160.09999999999997,
+   "width_mm": 0.3,
+   "dashed": false
+  }
+ ],
+ "images": [
+  {
+   "bbox_mm": [
+    102,
+    145.09999999999997,
+    142,
+    159.59999999999997
+   ],
+   "kind": "signature",
+   "has_alpha": true
+  },
+  {
+   "bbox_mm": [
+    52,
+    137.09999999999997,
+    92,
+    177.09999999999997
+   ],
+   "kind": "seal",
+   "has_alpha": true
+  }
+ ],
+ "tables": []
+}

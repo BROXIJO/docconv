@@ -1,0 +1,572 @@
+{
+ "page": {
+  "width_mm": 210,
+  "height_mm": 297
+ },
+ "texts": [
+  {
+   "text": "Изм.",
+   "x_mm": 20.7,
+   "baseline_mm": 265.8,
+   "width_mm": 4.663,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Лист",
+   "x_mm": 27.7,
+   "baseline_mm": 265.8,
+   "width_mm": 5.488,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "№ докум.",
+   "x_mm": 37.7,
+   "baseline_mm": 265.8,
+   "width_mm": 9.937,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Подп.",
+   "x_mm": 60.7,
+   "baseline_mm": 265.8,
+   "width_mm": 5.854,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Дата",
+   "x_mm": 75.7,
+   "baseline_mm": 265.8,
+   "width_mm": 6.218,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Разраб.",
+   "x_mm": 20.7,
+   "baseline_mm": 270.8,
+   "width_mm": 8.688,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Пров.",
+   "x_mm": 20.7,
+   "baseline_mm": 275.8,
+   "width_mm": 5.853,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Т.контр.",
+   "x_mm": 20.7,
+   "baseline_mm": 280.8,
+   "width_mm": 9.33,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Н.контр.",
+   "x_mm": 20.7,
+   "baseline_mm": 285.8,
+   "width_mm": 9.33,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Утв.",
+   "x_mm": 20.7,
+   "baseline_mm": 290.8,
+   "width_mm": 4.938,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Иванов",
+   "x_mm": 37.7,
+   "baseline_mm": 270.8,
+   "width_mm": 8.047,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Петров",
+   "x_mm": 37.7,
+   "baseline_mm": 275.8,
+   "width_mm": 8.231,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "15.03.25",
+   "x_mm": 75.5,
+   "baseline_mm": 270.8,
+   "width_mm": 7.214,
+   "font": "gost_i",
+   "size_pt": 6
+  },
+  {
+   "text": "АБВГ.301234.005",
+   "x_mm": 124.093,
+   "baseline_mm": 247,
+   "width_mm": 41.815,
+   "font": "gost_i",
+   "size_pt": 16
+  },
+  {
+   "text": "Корпус",
+   "x_mm": 112.316,
+   "baseline_mm": 263,
+   "width_mm": 15.368,
+   "font": "gost_i",
+   "size_pt": 14
+  },
+  {
+   "text": "насоса",
+   "x_mm": 112.317,
+   "baseline_mm": 270,
+   "width_mm": 15.365,
+   "font": "gost_i",
+   "size_pt": 14
+  },
+  {
+   "text": "Сталь 45 ГОСТ 1050-2013",
+   "x_mm": 100.145,
+   "baseline_mm": 286,
+   "width_mm": 39.71,
+   "font": "gost_i",
+   "size_pt": 10
+  },
+  {
+   "text": "Лит.",
+   "x_mm": 160.031,
+   "baseline_mm": 255.8,
+   "width_mm": 4.939,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Масса",
+   "x_mm": 175.116,
+   "baseline_mm": 255.8,
+   "width_mm": 6.767,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Масштаб",
+   "x_mm": 190.878,
+   "baseline_mm": 255.8,
+   "width_mm": 10.243,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "О",
+   "x_mm": 156.455,
+   "baseline_mm": 266,
+   "width_mm": 2.09,
+   "font": "gost_i",
+   "size_pt": 10
+  },
+  {
+   "text": "1,25",
+   "x_mm": 175.56,
+   "baseline_mm": 266,
+   "width_mm": 5.88,
+   "font": "gost_i",
+   "size_pt": 10
+  },
+  {
+   "text": "1:2",
+   "x_mm": 194.04,
+   "baseline_mm": 266,
+   "width_mm": 3.92,
+   "font": "gost_i",
+   "size_pt": 10
+  },
+  {
+   "text": "Лист 1",
+   "x_mm": 156,
+   "baseline_mm": 276,
+   "width_mm": 7.008,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "Листов 1",
+   "x_mm": 176,
+   "baseline_mm": 276,
+   "width_mm": 9.569,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "ООО «Ромашка»",
+   "x_mm": 167.157,
+   "baseline_mm": 286,
+   "width_mm": 25.687,
+   "font": "gost_i",
+   "size_pt": 10
+  },
+  {
+   "text": "Формат A4",
+   "x_mm": 175,
+   "baseline_mm": 296,
+   "width_mm": 12.679,
+   "font": "gost_i",
+   "size_pt": 7
+  },
+  {
+   "text": "120",
+   "x_mm": 112.517,
+   "baseline_mm": 165.5,
+   "width_mm": 4.966,
+   "font": "gost_i",
+   "size_pt": 10
+  },
+  {
+   "text": "1. *Размеры для справок.",
+   "x_mm": 30,
+   "baseline_mm": 200,
+   "width_mm": 39.209,
+   "font": "gost_i",
+   "size_pt": 10
+  },
+  {
+   "text": "2. Неуказанные предельные отклонения размеров: H14, h14, ±IT14/2.",
+   "x_mm": 30,
+   "baseline_mm": 206,
+   "width_mm": 107.984,
+   "font": "gost_i",
+   "size_pt": 10
+  }
+ ],
+ "segments": [
+  {
+   "x0": 20,
+   "y0": 5,
+   "x1": 205,
+   "y1": 5,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 205,
+   "y0": 5,
+   "x1": 205,
+   "y1": 292,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 205,
+   "y0": 292,
+   "x1": 20,
+   "y1": 292,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 20,
+   "y0": 292,
+   "x1": 20,
+   "y1": 5,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 20,
+   "y0": 237,
+   "x1": 205,
+   "y1": 237,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 20,
+   "y0": 242,
+   "x1": 85,
+   "y1": 242,
+   "width_mm": 0.25,
+   "dashed": false
+  },
+  {
+   "x0": 20,
+   "y0": 247,
+   "x1": 85,
+   "y1": 247,
+   "width_mm": 0.25,
+   "dashed": false
+  },
+  {
+   "x0": 20,
+   "y0": 252,
+   "x1": 85,
+   "y1": 252,
+   "width_mm": 0.25,
+   "dashed": false
+  },
+  {
+   "x0": 20,
+   "y0": 257,
+   "x1": 85,
+   "y1": 257,
+   "width_mm": 0.25,
+   "dashed": false
+  },
+  {
+   "x0": 20,
+   "y0": 262,
+   "x1": 85,
+   "y1": 262,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 20,
+   "y0": 267,
+   "x1": 85,
+   "y1": 267,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 20,
+   "y0": 272,
+   "x1": 85,
+   "y1": 272,
+   "width_mm": 0.25,
+   "dashed": false
+  },
+  {
+   "x0": 20,
+   "y0": 277,
+   "x1": 85,
+   "y1": 277,
+   "width_mm": 0.25,
+   "dashed": false
+  },
+  {
+   "x0": 20,
+   "y0": 282,
+   "x1": 85,
+   "y1": 282,
+   "width_mm": 0.25,
+   "dashed": false
+  },
+  {
+   "x0": 20,
+   "y0": 287,
+   "x1": 85,
+   "y1": 287,
+   "width_mm": 0.25,
+   "dashed": false
+  },
+  {
+   "x0": 27,
+   "y0": 237,
+   "x1": 27,
+   "y1": 267,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 37,
+   "y0": 237,
+   "x1": 37,
+   "y1": 292,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 60,
+   "y0": 237,
+   "x1": 60,
+   "y1": 292,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 75,
+   "y0": 237,
+   "x1": 75,
+   "y1": 292,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 85,
+   "y0": 237,
+   "x1": 85,
+   "y1": 292,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 85,
+   "y0": 252,
+   "x1": 205,
+   "y1": 252,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 85,
+   "y0": 277,
+   "x1": 205,
+   "y1": 277,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 155,
+   "y0": 252,
+   "x1": 155,
+   "y1": 292,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 155,
+   "y0": 257,
+   "x1": 205,
+   "y1": 257,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 155,
+   "y0": 272,
+   "x1": 205,
+   "y1": 272,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 160,
+   "y0": 257,
+   "x1": 160,
+   "y1": 272,
+   "width_mm": 0.25,
+   "dashed": false
+  },
+  {
+   "x0": 165,
+   "y0": 257,
+   "x1": 165,
+   "y1": 272,
+   "width_mm": 0.25,
+   "dashed": false
+  },
+  {
+   "x0": 170,
+   "y0": 252,
+   "x1": 170,
+   "y1": 272,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 187,
+   "y0": 252,
+   "x1": 187,
+   "y1": 272,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 175,
+   "y0": 272,
+   "x1": 175,
+   "y1": 277,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 55,
+   "y0": 70,
+   "x1": 175,
+   "y1": 70,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 175,
+   "y0": 70,
+   "x1": 175,
+   "y1": 150,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 175,
+   "y0": 150,
+   "x1": 55,
+   "y1": 150,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 55,
+   "y0": 150,
+   "x1": 55,
+   "y1": 70,
+   "width_mm": 0.7,
+   "dashed": false
+  },
+  {
+   "x0": 45,
+   "y0": 110,
+   "x1": 185,
+   "y1": 110,
+   "width_mm": 0.25,
+   "dashed": true
+  },
+  {
+   "x0": 80,
+   "y0": 60,
+   "x1": 80,
+   "y1": 160,
+   "width_mm": 0.25,
+   "dashed": true
+  },
+  {
+   "x0": 150,
+   "y0": 60,
+   "x1": 150,
+   "y1": 160,
+   "width_mm": 0.25,
+   "dashed": true
+  },
+  {
+   "x0": 55,
+   "y0": 150,
+   "x1": 55,
+   "y1": 170,
+   "width_mm": 0.25,
+   "dashed": false
+  },
+  {
+   "x0": 175,
+   "y0": 150,
+   "x1": 175,
+   "y1": 170,
+   "width_mm": 0.25,
+   "dashed": false
+  },
+  {
+   "x0": 55,
+   "y0": 167,
+   "x1": 175,
+   "y1": 167,
+   "width_mm": 0.25,
+   "dashed": false
+  }
+ ],
+ "images": [],
+ "tables": []
+}

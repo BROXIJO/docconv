@@ -1,0 +1,10 @@
+# Только бесплатные компоненты
+pymupdf          # AGPL — разбор и рендер PDF
+pyside6          # LGPL — интерфейс
+python-docx      # MIT — экспорт DOCX
+openpyxl         # MIT — экспорт XLSX
+lxml
+pillow
+numpy
+pytesseract      # обёртка над Tesseract OCR (ставится отдельно, rus — в third_party/tessdata)
+# Внешние программы: LibreOffice (обратный рендер DOCX/XLSX → PDF), Tesseract OCR 5.4

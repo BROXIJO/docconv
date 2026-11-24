@@ -1,0 +1,17 @@
+# окружение и кэш
+.venv/
+__pycache__/
+*.pyc
+
+# результаты работы и сборки
+out/
+build/dist/
+build/work/
+build/stage/
+build/release/
+build/downloads/
+build/selftest_*.txt
+build/app.png
+
+# модели OCR — чужие данные, см. third_party/README.txt
+third_party/tessdata/
