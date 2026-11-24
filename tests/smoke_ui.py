@@ -1,4 +1,4 @@
-﻿"""Смоук-тест интерфейса без участия пользователя: правки, отмена/повтор, замена, экспорт, скриншоты.
+"""Смоук-тест интерфейса без участия пользователя: правки, отмена/повтор, замена, экспорт, скриншоты.
 
   .venv\\Scripts\\python.exe tests\\smoke_ui.py
 """
@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 # безоконной платформе Qt нужно явно указать каталог шрифтов, иначе вместо букв — квадраты
 os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
+os.environ["DOCCONV_SETTINGS"] = "editor-test"     # отдельные настройки: тест не трогает настройки пользователя
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
@@ -44,6 +45,8 @@ def shot(w, name):
 
 def main():
     app = QApplication(sys.argv)
+    from PySide6.QtCore import QSettings
+    QSettings("docconv", "editor-test").clear()
     app.setStyle("Fusion")
     theme.apply(app, "light")
     w = MainWindow()

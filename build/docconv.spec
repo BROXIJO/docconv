@@ -3,15 +3,14 @@
 from pathlib import Path
 
 ROOT = Path(SPECPATH).parent
-samples = [(str(p), "samples") for p in (ROOT / "tests" / "samples").glob("*.pdf")]
 
 a = Analysis(
     [str(ROOT / "docconv_app.py")],
     pathex=[str(ROOT)],
     datas=[
         (str(ROOT / "third_party" / "tessdata"), "tessdata"),
-        # Tesseract копируется после сборки (tools/build_release.py), иначе PyInstaller дублирует его DLL
-        *samples,
+        # Tesseract копируется после сборки (tools/build_release.py), иначе PyInstaller дублирует его DLL;
+        # тестовые PDF в программу не входят — самопроверка берёт их из папки проекта
     ],
     hiddenimports=["PySide6.QtSvg", "fontTools.ttLib.tables._h_m_t_x", "fontTools.ttLib.tables.O_S_2f_2",
                    "fontTools.ttLib.tables._h_h_e_a", "fontTools.ttLib.tables._h_e_a_d",

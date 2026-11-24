@@ -283,10 +283,12 @@ class Spinner(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(4, 4, self.width() - 8, self.height() - 8)
-        p.setPen(QPen(T.qc("border"), 4, cap=Qt.RoundCap))
-        p.drawEllipse(r)
-        p.setPen(QPen(T.qc("accent"), 4, cap=Qt.RoundCap))
-        p.drawArc(r, -self.angle * 16, 100 * 16)
+        for col, draw in ((T.qc("border"), lambda: p.drawEllipse(r)),
+                          (T.qc("accent"), lambda: p.drawArc(r, -self.angle * 16, 100 * 16))):
+            pen = QPen(col, 4)              # стиль концов — отдельным вызовом: PySide6 не принимает cap=
+            pen.setCapStyle(Qt.RoundCap)
+            p.setPen(pen)
+            draw()
 
 
 class BusyOverlay(QWidget):
@@ -341,7 +343,7 @@ class WelcomeView(QWidget):
     open_clicked = Signal()
     file_chosen = Signal(str)
 
-    def __init__(self, samples: list[tuple[str, str, str]], recent: list[str]):
+    def __init__(self, recent: list[str]):
         super().__init__()
         self.setObjectName("welcome")
         self.setAttribute(Qt.WA_StyledBackground, True)
@@ -386,21 +388,6 @@ class WelcomeView(QWidget):
         z.addWidget(self._center(label("Ctrl+O", "hint")))
         v.addWidget(self.zone)
 
-        if samples:
-            v.addSpacing(4)
-            v.addWidget(label("ПРИМЕРЫ", "section"))
-            row = QHBoxLayout()
-            row.setSpacing(10)
-            for path, title, ic_name in samples:
-                b = QPushButton("  " + title)
-                b.setIcon(icon(ic_name, T["accent"], 18))
-                b.setProperty("kind", "chip")
-                b.setCursor(Qt.PointingHandCursor)
-                b.setToolTip(path)
-                b.clicked.connect(lambda _=False, p=path: self.file_chosen.emit(p))
-                row.addWidget(b)
-            row.addStretch()
-            v.addLayout(row)
         if recent:
             v.addWidget(label("НЕДАВНИЕ", "section"))
             for path in recent[:5]:

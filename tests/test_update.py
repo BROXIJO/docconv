@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QPA_FONTDIR", os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
+os.environ["DOCCONV_SETTINGS"] = "editor-test"     # отдельные настройки: тест не трогает настройки пользователя
 
 from docconv import __version__, update  # noqa: E402
 
@@ -68,8 +69,9 @@ def main():
     from app.main_window import MainWindow
     app = QApplication(sys.argv)
     theme.apply(app, "light")
-    s = QSettings("docconv", "editor")
-    saved = {k: s.value(k) for k in ("update_skip", "update_last_check")}
+    s = QSettings("docconv", "editor-test")
+    s.clear()
+    saved = {}
     update.UPDATE_MANIFEST_URL = man.as_uri()      # манифест имеет приоритет над GitHub — тест не ходит в сеть
     try:
         w = MainWindow()

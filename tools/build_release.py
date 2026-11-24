@@ -114,7 +114,9 @@ def main():
 
     step("Самопроверка собранной программы")
     report = BUILD / "selftest_frozen.txt"
-    r = subprocess.run([str(DIST / "DocConv.exe"), "--selftest", str(report)], timeout=900)
+    # запуск как с рабочего стола: без консоли (DETACHED_PROCESS), чтобы ловить сбои оконного режима
+    r = subprocess.run([str(DIST / "DocConv.exe"), "--selftest", str(report), str(ROOT / "tests" / "samples")],
+                       timeout=900, creationflags=subprocess.DETACHED_PROCESS)
     print(report.read_text(encoding="utf-8"))
     if r.returncode != 0:
         sys.exit("Самопроверка не пройдена — установщик не собираю.")

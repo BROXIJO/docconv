@@ -32,13 +32,10 @@ from .theme import T, icon
 from .widgets import (BusyOverlay, FindBar, Segmented, Toast, UpdateBanner, WelcomeView, ZoomPill, chip, label,
                       restyle, tbtn, vsep)
 
-from docconv.paths import FROZEN, PROJECT, MissingTool, resource
+from docconv.paths import MissingTool
 
-SAMPLES_DIR = resource("samples") if FROZEN else PROJECT / "tests" / "samples"
 KIND_RU = {"seal": "Печать", "signature": "Подпись", "logo": "Логотип или штамп-изображение",
            "picture": "Изображение", "scan_background": "Фон скана", "scan_color_layer": "Цветной слой скана"}
-SAMPLES = [("01_spec.pdf", "Спецификация", "table"), ("02_drawing_gost.pdf", "Чертёж с штампом", "stamp"),
-           ("03_letter_seal.pdf", "Письмо с печатью", "seal"), ("04_scan.pdf", "Скан (OCR)", "file-text")]
 
 
 class Worker(QThread):
@@ -113,7 +110,9 @@ class CanvasHost(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.settings = QSettings("docconv", "editor")
+        # тесты и самопроверка задают DOCCONV_SETTINGS, чтобы не трогать настройки пользователя
+        import os
+        self.settings = QSettings("docconv", os.environ.get("DOCCONV_SETTINGS", "editor"))
         self.setWindowTitle("Конвертер-редактор документов")
         self.resize(1560, 980)
         self.setAcceptDrops(True)
@@ -228,8 +227,7 @@ class MainWindow(QMainWindow):
             self.toast.reposition, self.findbar.reposition, self.problems.reposition]
 
         recent = [p for p in (self.settings.value("recent", []) or []) if Path(p).exists()]
-        samples = [(str(SAMPLES_DIR / f), t, ic) for f, t, ic in SAMPLES if (SAMPLES_DIR / f).exists()]
-        self.welcome = WelcomeView(samples, recent)
+        self.welcome = WelcomeView(recent)
         self.welcome.open_clicked.connect(self.open_dialog)
         self.welcome.file_chosen.connect(self.open_path)
         self.stack = QStackedWidget()
