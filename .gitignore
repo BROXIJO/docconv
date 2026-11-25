@@ -20,3 +20,4 @@ third_party/tessdata/
 studio/node_modules/
 tests/pages/
 build/studio/
+build/dist2/
