@@ -20,6 +20,11 @@ import time
 import traceback
 
 PROTO = io.TextIOWrapper(os.fdopen(os.dup(1), "wb"), encoding="utf-8", line_buffering=True)
+# собранное ядро (PyInstaller) не читает PYTHONIOENCODING — кодировку задаём сами: пути с кириллицей
+try:
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:                                # noqa: BLE001
+    pass
 sys.stdout = sys.stderr                          # печать библиотек не ломает протокол
 _lock = threading.Lock()
 
@@ -158,8 +163,8 @@ def main():
 
     threading.Thread(target=worker, daemon=True).start()
     send({"event": "ready", "pid": os.getpid()})
-    for line in sys.stdin:
-        line = line.strip()
+    for raw in sys.stdin.buffer:
+        line = raw.decode("utf-8", errors="replace").strip()
         if not line:
             continue
         try:

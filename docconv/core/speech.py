@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -17,7 +18,10 @@ _rec = None
 
 
 def model_dir() -> Path:
-    return user_data() / "vosk" / MODEL_NAME
+    """Модель из установленной программы, иначе — из папки пользователя."""
+    from ..paths import resource
+    packed = resource("vosk", MODEL_NAME)
+    return packed if (packed / "am").exists() else user_data() / "vosk" / MODEL_NAME
 
 
 def dictation_status() -> dict:
@@ -43,11 +47,29 @@ def dictation_start(rate: int = 16000) -> dict:
 _m = None
 
 
+def _ascii_path(p: Path) -> str:
+    """Движок Vosk (Kaldi) не открывает пути с кириллицей — короткое имя Windows (8.3) всегда латиницей."""
+    s = str(p)
+    if s.isascii():
+        return s
+    import ctypes
+    buf = ctypes.create_unicode_buffer(1024)
+    n = ctypes.windll.kernel32.GetShortPathNameW(s, buf, 1024)
+    if n and buf.value.isascii():
+        return buf.value
+    # короткие имена отключены на диске — копия модели в общую папку с латинским путём
+    dst = Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / "DocConv" / MODEL_NAME
+    if not (dst / "am").exists():
+        import shutil
+        shutil.copytree(p, dst, dirs_exist_ok=True)
+    return str(dst)
+
+
 def _model():
     global _m
     if _m is None:
         import vosk
-        _m = vosk.Model(str(model_dir()))
+        _m = vosk.Model(_ascii_path(model_dir()))
     return _m
 
 

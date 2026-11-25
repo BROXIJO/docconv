@@ -800,4 +800,9 @@ class App {
 window.app = new App();
 const info = await host.info();
 if (info.test) import('./test.js').then(m => m.run(window.app));
-else window.app.autosave.recover();                    // несохранённое после сбоя — предложить восстановить
+else {
+  await window.app.autosave.recover();                 // несохранённое после сбоя — предложить восстановить
+  const files = await host.initialFiles();            // файлы, с которыми программу открыли из проводника
+  if (files.length) window.app.openPaths(files);
+  host.onOpenFiles(f => window.app.openPaths(f));
+}

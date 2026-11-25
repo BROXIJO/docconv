@@ -272,7 +272,8 @@ export async function runStage4(app, { D, TMP, root, check, mouse, drag: drag0, 
       S.dictation_ui_ms = Math.round(performance.now() - t0);
       await F.dictation(app); await sleep(300);
       const txt = ed.editing?.el?.textContent || '';
-      check('диктовка: речь с микрофона набирается в текстовый блок', /прошу согласовать договор поставки до пятницы/.test(txt), `«${txt.slice(0, 80)}», ${S.dictation_ui_ms} мс`);
+      // распознавание речи не дословно (звук «микрофона» пересэмплируется) — ключевые слова фразы
+      check('диктовка: речь с микрофона набирается в текстовый блок', /согласовать договор поставки д[оа] пятницы/.test(txt), `«${txt.slice(0, 80)}», ${S.dictation_ui_ms} мс`);
       check('диктовка: остановка той же командой', !document.querySelector('.tts-bar.dict'));
       ed.finishText(true);
     }

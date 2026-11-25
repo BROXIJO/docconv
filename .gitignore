@@ -19,3 +19,4 @@ third_party/tessdata/
 # Electron и тестовые наборы страниц
 studio/node_modules/
 tests/pages/
+build/studio/

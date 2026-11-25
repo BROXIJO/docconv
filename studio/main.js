@@ -8,7 +8,10 @@ const { Readable } = require('stream');
 const { pathToFileURL } = require('url');
 const readline = require('readline');
 
-const ROOT = path.resolve(__dirname, '..');
+// установленная программа: ядро и значок — в resources; DOCCONV_ROOT — корень проекта для автотестов сборки
+const PACKED = app.isPackaged;
+const ROOT = process.env.DOCCONV_ROOT || (PACKED ? process.resourcesPath : path.resolve(__dirname, '..'));
+const ICON = PACKED ? path.join(process.resourcesPath, 'app.ico') : path.join(__dirname, '..', 'build', 'app.ico');
 const UI = path.join(__dirname, 'renderer');
 const PDFJS = path.join(__dirname, 'node_modules', 'pdfjs-dist');
 const TEST_OUT = (process.argv.find(a => a.startsWith('--test-scenario=')) || '').split('=').slice(1).join('=');
@@ -29,9 +32,12 @@ protocol.registerSchemesAsPrivileged([
 class Core {
   constructor() { this.seq = 0; this.wait = new Map(); this.start(); }
   start() {
-    const py = process.env.DOCCONV_PYTHON || path.join(ROOT, '.venv', 'Scripts', 'python.exe');
-    this.proc = spawn(py, ['-m', 'docconv.core'], {
-      cwd: ROOT, windowsHide: true,
+    const frozen = path.join(process.resourcesPath, 'core', 'docconv-core.exe');
+    const [exe, args, cwd] = PACKED
+      ? [frozen, [], path.dirname(frozen)]
+      : [process.env.DOCCONV_PYTHON || path.join(ROOT, '.venv', 'Scripts', 'python.exe'), ['-m', 'docconv.core'], path.resolve(__dirname, '..')];
+    this.proc = spawn(exe, args, {
+      cwd, windowsHide: true,
       env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
     });
     this.ready = new Promise(res => { this._ready = res; });
@@ -117,7 +123,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1560, height: 980, minWidth: 980, minHeight: 640, show: false, backgroundColor: '#F3F4F6',
     title: 'DocConv Studio', autoHideMenuBar: true,
-    icon: path.join(ROOT, 'build', 'app.ico'),
+    icon: ICON,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false,
       backgroundThrottling: false, spellcheck: false },
   });
@@ -136,6 +142,20 @@ function createWindow() {
   });
 }
 const errors = [];
+
+// одна копия программы: файл, открытый из проводника («Открыть с помощью»), — вкладкой в уже открытом окне
+const DOC_RX = /\.(pdf|docx?|xlsx?|odt|ods|rtf|pptx?|png|jpe?g|tiff?|bmp|gif|webp)$/i;
+const fileArgs = argv => argv.slice(1).filter(a => !a.startsWith('--') && DOC_RX.test(a) && fs.existsSync(a)).map(a => path.resolve(a));
+let pendingFiles = fileArgs(process.argv);
+if (!TEST_OUT && !app.requestSingleInstanceLock()) app.quit();
+app.on('second-instance', (_e, argv) => {
+  if (!win) return;
+  if (win.isMinimized()) win.restore();
+  win.focus();
+  const f = fileArgs(argv);
+  if (f.length) win.webContents.send('open-files', f);
+});
+ipcMain.handle('app:initial-files', () => { const f = pendingFiles; pendingFiles = []; return f; });
 
 app.whenReady().then(() => {
   registerProtocols();
