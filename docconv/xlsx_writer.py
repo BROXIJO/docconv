@@ -260,7 +260,12 @@ def write_page(ws, lay: PageLayout, fonts, doc, overrides: dict):
     for im in lay.images:
         if im.kind == "scan_background":
             continue
-        data, _ext = image_bytes(doc, im)
+        try:
+            data, _ext = image_bytes(doc, im, lay.page.index)
+        except Exception as e:                   # noqa: BLE001 — одна нечитаемая картинка не срывает экспорт
+            import sys
+            print(f"изображение xref {im.item.xref} пропущено: {e}", file=sys.stderr)
+            continue
         _add_image(ws, data, im.item.bbox)
     # ---------------- печать
     ws.page_setup.orientation = "landscape" if W > H else "portrait"
@@ -282,9 +287,19 @@ def write_xlsx(an, out_path: Path, overrides: dict | None = None) -> Path:
     wb.remove(wb.active)
     wb._fonts = IndexedList([Font(name=DEFAULT_FONT[0], sz=DEFAULT_FONT[1])])   # шрифт книги по умолчанию
     doc = pymupdf.open(an.pdf_path)
-    for lay in an.layouts:
-        ws = wb.create_sheet(f"Стр. {lay.page.index + 1}")
-        write_page(ws, lay, an.fonts, doc, overrides or {})
+    try:
+        for lay in an.layouts:
+            ws = wb.create_sheet(f"Стр. {lay.page.index + 1}")
+            write_page(ws, lay, an.fonts, doc, overrides or {})
+    finally:
+        doc.close()
+    # формул в документе нет: текст, начинающийся с «=», openpyxl записал бы формулой — неверная формула
+    # (например «= ») делает файл «повреждённым» для Excel, и он не открывается вовсе
+    for ws in wb.worksheets:
+        for row in ws.iter_rows():
+            for c in row:
+                if c.data_type == "f":
+                    c.data_type = "s"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     wb.save(out_path)
     return out_path

@@ -272,6 +272,26 @@ def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: 
     return res
 
 
+def export_images(pages: list[dict], out: str, dpi: int = 200, base: str = "страница", progress: Progress = None) -> dict:
+    """Страницы со всеми правками — PNG. Одна страница — в файл out, несколько — в папку out."""
+    with tempfile.TemporaryDirectory(prefix="docconv_img_", ignore_cleanup_errors=True) as tmp:
+        src = str(Path(tmp) / "p.pdf")
+        assemble(pages, src)
+        files = []
+        with pymupdf.open(src) as d:
+            single = d.page_count == 1 and out.lower().endswith(".png")
+            if not single:
+                Path(out).mkdir(parents=True, exist_ok=True)
+            w = len(str(d.page_count))
+            for i, pg in enumerate(d):
+                f = out if single else str(Path(out) / f"{re.sub(r'[\\/:*?\"<>|]+', '_', base)[:60]}_{i + 1:0{w}d}.png")
+                pg.get_pixmap(dpi=dpi, alpha=False).save(f)
+                files.append(f)
+                if progress:
+                    progress(i + 1, d.page_count, "Изображения страниц")
+    return {"files": files}
+
+
 def preview_marks(page: dict, marks: dict, number: int = 0, total: int = 1, title: str = "", width: int = 600) -> dict:
     """Предпросмотр оформления одной страницы (PNG в base64) — номер и всего страниц задаются явно."""
     import base64

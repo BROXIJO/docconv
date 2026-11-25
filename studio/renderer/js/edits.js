@@ -480,6 +480,7 @@ export class Editor {
     v.addEventListener('pointermove', e => this.onMove(e));
     v.addEventListener('pointerup', e => this.onUp(e));
     v.addEventListener('dblclick', e => this.onDbl(e));
+    v.addEventListener('contextmenu', e => this.onContext(e));
     window.host.core('fonts_available', { families: [...FONTS, ...SCRIPT_FONTS] }).then(r => {
       this.fonts = FONTS.filter(f => r[f]); this.scriptFonts = SCRIPT_FONTS.filter(f => r[f]);
     }).catch(() => { this.scriptFonts = SCRIPT_FONTS; });
@@ -834,8 +835,7 @@ export class Editor {
     if (t === 'measure') return start('shape');
     if (t === 'note') {
       const e = { id: editId(), type: 'note', rect: [x - 4, y - 18, x + 16, y + 2], text: '', ...this.defaults.note };
-      this.add(page.uid, e);
-      setTimeout(() => this.noteEditor(page.uid, e.id), 30);
+      this.noteEditor(page.uid, null, e);                 // в документ — по «Сохранить» (один шаг истории)
       ev.preventDefault();
       return;
     }
@@ -927,8 +927,7 @@ export class Editor {
     if (d.kind === 'callout') {
       const r = d.moved ? d.rect : [d.x0 + 40, d.y0 - 57, d.x0 + 190, d.y0 - 23];
       const e = { id: editId(), type: 'callout', point: [d.x0, d.y0], rect: r, text: '', ...this.defaults.callout };
-      this.add(page.uid, e, 'Добавлена выноска');
-      setTimeout(() => this.calloutEditor(page.uid, e.id, true), 30);
+      this.calloutEditor(page.uid, null, e);              // в документ — с текстом (один шаг истории)
       return;
     }
     if (d.kind === 'shape' && this.tool === 'measure') {
@@ -959,8 +958,8 @@ export class Editor {
         const rect = small ? [x, y - df.size * 0.9, Math.min(page.w - 10, x + 220), y] : d.rect;
         e = { id: editId(), type: 'text', text: '', ...df, rect };
         e.rect[3] = e.rect[1] + textHeight(e);
-        this.add(page.uid, e, 'Добавлен текст');
-        setTimeout(() => { const n = this.nodeOf(page.uid); if (n) this.openTextEditor(n, this.pageOf(page.uid), this.editOf({ uid: page.uid, id: e.id })); }, 20);
+        this.tool = 'select'; this.syncPalette();
+        this.openTextEditor(d.n, page, e, true);           // в документ — после ввода текста (один шаг истории)
         return;
       }
       if (t === 'redact') {
@@ -1050,6 +1049,18 @@ export class Editor {
     g.replaceChildren(...guides.map(([o, v]) => o === 'v' ? s('line', { x1: v, y1: 0, x2: v, y2: page.h, class: 'guide' }) : s('line', { x1: 0, y1: v, x2: page.w, y2: v, class: 'guide' })));
   }
   nodeOf(uid) { return this.app.viewer.nodes.get(uid); }
+  /** Правая кнопка в просмотре: объект правки — его меню, иначе — меню страницы (и «вставить сюда»). */
+  onContext(ev) {
+    if (ev.target.closest('.text-editor, .forms, input, textarea')) return;           // своё меню у полей ввода
+    const hp = this.hitPage(ev);
+    if (!hp) return;
+    ev.preventDefault();
+    if (this.poly) { this.finishPoly(); return; }
+    const ed = ev.target.closest('.ed[data-id]');
+    if (ed && this.tool === 'select') return this.app.contextObject(hp.page.uid, ed.dataset.id, ev.clientX, ev.clientY);
+    const pt = this.toPage(hp.n, hp.page, ev.clientX, ev.clientY);
+    this.app.contextViewer(hp.page.uid, pt, ev.clientX, ev.clientY);
+  }
 
   // ------------------------------------------------------------ слова для разметки текста
   wordAt(words, x, y, nearest = false) {
@@ -1133,17 +1144,17 @@ export class Editor {
       if (exists) this.replace(ed.uid, e, 'Правка текста');
       else { if (text === ed.e.orig) { this.app.viewer.refreshOverlays(); return; } this.commit(ed.uid, [...(page.edits || []), e], 'Правка текста', { uid: ed.uid, id: e.id }); }
     } else {
-      if (!text.trim()) { if (exists) this.commit(ed.uid, page.edits.filter(x => x.id !== ed.id), 'Пустой текст удалён', null); return; }
-      if (text === ed.e.text) { this.app.viewer.refreshOverlays(); return; }
+      if (!text.trim()) { if (exists) this.commit(ed.uid, page.edits.filter(x => x.id !== ed.id), 'Пустой текст удалён', null); this.app.viewer.refreshOverlays(); return; }
+      if (text === ed.e.text && exists) { this.app.viewer.refreshOverlays(); return; }
       const e = { ...ed.e, text };
       e.rect = [...e.rect]; e.rect[3] = e.rect[1] + textHeight(e);
-      this.replace(ed.uid, e, 'Текст изменён');
+      if (exists) this.replace(ed.uid, e, 'Текст изменён'); else this.add(ed.uid, e, 'Добавлен текст');
     }
     this.app.viewer.refreshOverlays();
   }
   /** Заметка с веткой обсуждения: текст, ответы (автор, дата), новый ответ. */
-  async noteEditor(uid, id) {
-    const e = this.editOf({ uid, id }); if (!e) return;
+  async noteEditor(uid, id, draft = null) {
+    const e = draft || this.editOf({ uid, id }); if (!e) return;
     const fmt = d => { try { return new Date(d).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
     const ta = h('textarea', { rows: e.replies?.length ? 3 : 5, placeholder: 'Текст заметки' }); ta.value = e.text || '';
     let replies = [...(e.replies || [])];
@@ -1161,18 +1172,24 @@ export class Editor {
       return { text: ta.value, replies: add ? [...replies, { author: author(), text: add, date: new Date().toISOString() }] : replies };
     } });
     if (!r) return;
+    if (draft) {
+      if (!r.text.trim() && !r.replies.length) return;
+      this.tool = 'note';
+      return this.add(uid, { ...e, text: r.text, replies: r.replies, date: new Date().toISOString() }, 'Добавлена заметка');
+    }
     if (r.text === e.text && JSON.stringify(r.replies) === JSON.stringify(e.replies || [])) return;
     this.replace(uid, { ...e, text: r.text, replies: r.replies, date: e.date || new Date().toISOString() }, r.replies.length > (e.replies || []).length ? 'Ответ в обсуждении' : 'Текст заметки');
   }
-  async calloutEditor(uid, id, isNew = false) {
-    const e = this.editOf({ uid, id }); if (!e) return;
+  async calloutEditor(uid, id, draft = null) {
+    const e = draft || this.editOf({ uid, id }); if (!e) return;
     const ta = h('textarea', { rows: 3, placeholder: 'Текст выноски' }); ta.value = e.text || '';
     const r = await dialog({ title: 'Выноска', body: field('Текст', ta), ok: 'Готово', onOk: () => ({ text: ta.value }) });
-    if (!r || !r.text.trim()) { if (isNew && !e.text) this.commit(uid, this.pageOf(uid).edits.filter(x => x.id !== id), 'Пустая выноска удалена', null); return; }
+    if (!r || !r.text.trim()) return;                      // новая выноска без текста — не добавляется
     const size = e.size || 10, lines = r.text.split('\n');
     const w = Math.max(60, ...lines.map(l => textWidth(l, { font: 'Arial' }, size))) + 8, hh = lines.length * size * 1.2 + 7;
     const [x0, y0] = norm(e.rect);
-    this.replace(uid, { ...e, text: r.text, rect: [x0, y0, x0 + w, y0 + hh] }, 'Текст выноски');
+    const next = { ...e, text: r.text, rect: [x0, y0, x0 + w, y0 + hh] };
+    if (draft) { this.tool = 'callout'; this.add(uid, next, 'Добавлена выноска'); } else this.replace(uid, next, 'Текст выноски');
   }
 
   // ------------------------------------------------------------ изображения и подписи
@@ -1411,6 +1428,39 @@ export class Editor {
     return rows;
   }
 
+  // ------------------------------------------------------------ для контекстного меню
+  labelOf(e) { return e.type === 'stamp' ? `Штамп «${e.text}»` : LABELS[e.type] || e.type; }
+  editObject(uid, e) {
+    const n = this.nodeOf(uid), p = this.pageOf(uid);
+    if (e.type === 'note') return this.noteEditor(uid, e.id);
+    if (e.type === 'callout') return this.calloutEditor(uid, e.id);
+    if (n && (e.type === 'text' || e.type === 'textedit')) { this.setTool('select'); this.openTextEditor(n, p, e); }
+  }
+  /** Вставить скопированный объект так, чтобы его левый верхний угол оказался в точке pt. */
+  pasteAt(uid, pt) {
+    if (!this.clip || this.clip.type === 'imgedit') return;
+    const b = bbox(this.clip);
+    this.tool = 'select'; this.syncPalette();
+    this.add(uid, { ...moved(this.clip, pt[0] - b[0], pt[1] - b[1]), id: editId() }, 'Вставлено');
+  }
+  quickAdd(uid, kind, [x, y]) {
+    this.tool = kind; this.syncPalette();
+    if (kind === 'stamp') {
+      const df = this.defaults.stamp;
+      this.add(uid, { id: editId(), type: 'stamp', rect: [x - 80, y - 28, x + 80, y + 28], text: df.text, color: df.color, date: df.withDate ? today() : '' });
+    } else if (kind === 'note') {
+      const e = { id: editId(), type: 'note', rect: [x - 4, y - 18, x + 16, y + 2], text: '', ...this.defaults.note };
+      this.noteEditor(uid, null, e);
+    } else if (kind === 'text') {
+      const df = this.defaults.text, p = this.pageOf(uid);
+      const e = { id: editId(), type: 'text', text: '', ...df, rect: [x, y, Math.min(p.w - 10, x + 220), y + df.size] };
+      e.rect[3] = e.rect[1] + textHeight(e);
+      const n = this.nodeOf(uid);
+      if (n) this.openTextEditor(n, p, e, true);
+    }
+    this.tool = 'select'; this.syncPalette();
+  }
+
   /** Удаление выделенной картинки документа: правка imgedit без нового места. */
   deleteSelectedOrObject() {
     const e = this.editOf();
@@ -1432,7 +1482,8 @@ export class Editor {
     if (this.sel) {
       if (k === 'Delete' || k === 'Backspace') { this.deleteSelectedOrObject(); return true; }
       if (ctrl && !e.shiftKey && k.toLowerCase() === 'd') { this.duplicateSelected(); return true; }
-      if (ctrl && !e.shiftKey && k.toLowerCase() === 'c') { this.clip = { ...this.editOf() }; this.app.status('Скопировано'); return true; }
+      if (ctrl && !e.shiftKey && ['c', 'с'].includes(k.toLowerCase())) { this.clip = { ...this.editOf() }; this.app.pageClip = null; this.app.status('Скопировано'); return true; }
+      if (ctrl && !e.shiftKey && ['x', 'ч'].includes(k.toLowerCase()) && !['imgedit', 'textedit'].includes(this.editOf()?.type)) { this.clip = { ...this.editOf() }; this.app.pageClip = null; this.removeSelected(); return true; }
       if (k.startsWith('Arrow') && !ctrl) {
         const st = e.shiftKey ? 10 : 1, dx = k === 'ArrowLeft' ? -st : k === 'ArrowRight' ? st : 0, dy = k === 'ArrowUp' ? -st : k === 'ArrowDown' ? st : 0;
         const cur = this.editOf();
@@ -1441,7 +1492,7 @@ export class Editor {
       }
       if (k === 'Enter' || k === 'F2') { const cur = this.editOf(), n = this.nodeOf(this.sel.uid); if (n && (cur?.type === 'text' || cur?.type === 'textedit')) { this.openTextEditor(n, this.pageOf(this.sel.uid), cur); return true; } }
     }
-    if (ctrl && k.toLowerCase() === 'v' && this.clip && this.clip.type !== 'imgedit') {
+    if (ctrl && ['v', 'м'].includes(k.toLowerCase()) && this.clip && this.clip.type !== 'imgedit') {
       const t = this.currentTarget(); if (!t) return false;
       this.add(t.uid, { ...moved(this.clip, 10, 10), id: editId() }, 'Вставлено');
       this.clip = moved(this.clip, 10, 10);

@@ -49,7 +49,7 @@ def _methods():
     def export(pages_, out, format="docx", stamp_mode="header", marks=None):
         import tempfile
         from pathlib import Path
-        with tempfile.TemporaryDirectory(prefix="docconv_export_") as tmp:
+        with tempfile.TemporaryDirectory(prefix="docconv_export_", ignore_cleanup_errors=True) as tmp:
             src = str(Path(tmp) / "doc.pdf")
             pages.assemble(pages_, src, marks=marks)
             return export_file(src, out, format, stamp_mode)
@@ -106,6 +106,8 @@ def _methods():
         "detect_fields": forms.detect_fields,
         "verify_redactions": edits.verify_redactions,
         "preview_marks": pages.preview_marks,
+        "export_images": pages.export_images,
+        "office_check": batch.office_check,
         "compare": compare_docs,
         "compare_report": compare.compare_report,
         "optimize": optimize_doc,

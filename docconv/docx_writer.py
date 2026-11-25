@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import io
+import re
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,8 +52,12 @@ def emu(mm: float) -> int:
     return int(round(mm * EMU))
 
 
+_BAD_XML = re.compile("[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\ufffe\\uffff]|[\\ud800-\\udfff]")
+
+
 def esc(s: str) -> str:
-    return escape(s, {'"': "&quot;"})
+    # знак, недопустимый в XML, делает весь документ «повреждённым» для Word — заменяем пробелом
+    return escape(_BAD_XML.sub(" ", s), {'"': "&quot;"})
 
 
 @dataclass
@@ -516,12 +521,26 @@ class Package:
         return rid
 
 
-def image_bytes(doc: pymupdf.Document, img: ImageL) -> tuple[bytes, str]:
+def image_bytes(doc: pymupdf.Document, img: ImageL, page_index: int | None = None) -> tuple[bytes, str]:
+    """Байты изображения. Номер объекта из PyMuPDF бывает неверным (PDF из pdf-lib: get_image_info
+    указывает на ExtGState) — тогда ищем изображение страницы того же размера в пикселях, а если его нет —
+    отрисовываем область картинки со страницы."""
     if img.png is not None:
         return img.png, "png"
     xref = img.item.xref
-    if xref <= 0:
-        raise ValueError("встроенное (inline) изображение без xref")
+    if xref <= 0 or "/Subtype/Image" not in doc.xref_object(xref, compressed=True).replace(" ", ""):
+        if page_index is None:
+            raise ValueError("изображение без верного номера объекта")
+        page = doc[page_index]
+        same = [x[0] for x in page.get_images(full=True) if x[2] == img.item.width_px and x[3] == img.item.height_px]
+        if len(set(same)) == 1:
+            xref = same[0]
+        else:
+            r = pymupdf.Rect(*(v * MM_TO_PT for v in img.item.bbox))
+            if page.rotation:
+                r = (r * page.derotation_matrix).normalize()
+            dpi = max(72, min(300, (img.item.dpi[0] or 200)))
+            return page.get_pixmap(clip=r, dpi=dpi, alpha=False).tobytes("png"), "png"
     if img.kind == "scan_background":
         info = doc.extract_image(xref)
         if info and info.get("ext") in ("jpeg", "jpg", "png"):
@@ -532,12 +551,32 @@ def image_bytes(doc: pymupdf.Document, img: ImageL) -> tuple[bytes, str]:
         mask = pymupdf.Pixmap(doc, int(smask[1].split()[0]))
         if pix.alpha:
             pix = pymupdf.Pixmap(pix, 0)
-        if pix.colorspace and pix.colorspace.n not in (1, 3):
+        if not _plain(pix):
             pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
         pix = pymupdf.Pixmap(pix, mask)
-    elif pix.colorspace and pix.colorspace.n not in (1, 3):
+    return pixmap_png(pix), "png"
+
+
+def _plain(pix: pymupdf.Pixmap) -> bool:
+    """Серый или RGB «как есть». Separation/DeviceN (краска «Black» полиграфии), CMYK, Lab, Indexed PyMuPDF
+    показывает как серый/цветной, но в PNG не пишет — такие переводим в RGB."""
+    return pix.colorspace is not None and pix.colorspace.name in ("DeviceGray", "DeviceRGB")
+
+
+def pixmap_png(pix: pymupdf.Pixmap) -> bytes:
+    """PNG из любого растра PDF. Маска без цветового пространства (штрихи, закрашенные цветом заливки) —
+    чёрная картинка с этой прозрачностью; PyMuPDF такую в PNG не пишет («must be grayscale or rgb»)."""
+    if pix.colorspace is None:
+        from PIL import Image
+        a = Image.frombytes("L", (pix.width, pix.height), bytes(pix.samples)[:pix.width * pix.height])
+        im = Image.new("RGBA", (pix.width, pix.height), (0, 0, 0, 0))
+        im.putalpha(a)
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        return buf.getvalue()
+    if not _plain(pix):
         pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-    return pix.tobytes("png"), "png"
+    return pix.tobytes("png")
 
 
 def page_content(lay: PageLayout, typo: Typo, opts: DocxOptions, ids: Ids, pkg: Package,
@@ -555,13 +594,27 @@ def page_content(lay: PageLayout, typo: Typo, opts: DocxOptions, ids: Ids, pkg: 
     for im in lay.images:
         if im.kind == "scan_background" and not opts.scan_background:
             continue
-        data, ext = image_bytes(doc, im)
+        try:
+            data, ext = image_bytes(doc, im, lay.page.index)
+        except Exception as e:                   # noqa: BLE001 — одна нечитаемая картинка не срывает экспорт
+            import sys
+            print(f"изображение xref {im.item.xref} пропущено: {e}", file=sys.stderr)
+            continue
         rid = pkg.add_media(data, ext, rels)
         behind = im.kind == "scan_background"
         runs.append(picture(ids, im.item.bbox, rid, {"seal": "Печать", "signature": "Подпись"}.get(im.kind, "Изображение"),
                             100 if behind else 9000 + ids.doc_pr, behind=behind))
     if lay.body_paths:
-        runs.append(vector_shapes(ids, lay.body_paths, "Графика", 500))
+        # графика на картинке (подписи и размеры на схеме, часто — буквы в виде контуров) в PDF рисуется
+        # поверх неё; у картинки бывает непрозрачный белый фон — ставим такую графику выше картинок
+        boxes = [im.item.bbox for im in lay.images if im.kind != "scan_background"]
+        on_img = lambda p: any(p.bbox[0] < b[2] and b[0] < p.bbox[2] and p.bbox[1] < b[3] and b[1] < p.bbox[3] for b in boxes)
+        over = [p for p in lay.body_paths if on_img(p)]
+        under = [p for p in lay.body_paths if not on_img(p)]
+        if under:
+            runs.append(vector_shapes(ids, under, "Графика", 500))
+        if over:
+            runs.append(vector_shapes(ids, over, "Графика на изображении", 60000 + ids.doc_pr))
     for t in lay.tables:
         if t.kind == "stamp":
             continue

@@ -70,7 +70,8 @@ def optimize(path: str, out: str, dpi: int = 150, quality: int = 75, linearize: 
 
 
 def export_file(src: str, out: str, format: str = "docx", stamp_mode: str = "header") -> dict:
-    """PDF → DOCX/XLSX с фиксированной версткой (функция исходного конвертера)."""
+    """PDF → DOCX/XLSX с фиксированной версткой (функция исходного конвертера). Записанный файл
+    проверяется: если Word/Excel его не откроет — ошибка, а не «готово»."""
     from ..convert import analyze
     an = analyze(src)
     if format == "docx":
@@ -79,7 +80,35 @@ def export_file(src: str, out: str, format: str = "docx", stamp_mode: str = "hea
     else:
         from ..xlsx_writer import write_xlsx
         write_xlsx(an, Path(out))
-    return {"path": out, "issues": [i.__dict__ for i in an.model.issues]}
+    chk = office_check(out)
+    if not chk["ok"]:
+        raise RuntimeError(f"Файл записан с ошибкой ({chk['error']}) — сообщите, пожалуйста, разработчику.")
+    return {"path": out, "issues": [i.__dict__ for i in an.model.issues], "check": chk}
+
+
+def office_check(path: str) -> dict:
+    """Строгая проверка записанного DOCX/XLSX: все XML части разбираются (как в Word/Excel),
+    в книге нет формул (текст «=…» иначе ломает файл). Возвращает {ok, error, pages|sheets}."""
+    import zipfile
+    from lxml import etree
+    try:
+        with zipfile.ZipFile(path) as z:
+            bad = z.testzip()
+            if bad:
+                return {"ok": False, "error": f"повреждена часть архива {bad}"}
+            parts = [n for n in z.namelist() if n.endswith((".xml", ".rels"))]
+            for n in parts:
+                etree.fromstring(z.read(n))
+            if path.lower().endswith(".docx"):
+                x = z.read("word/document.xml").decode("utf-8")
+                return {"ok": True, "pages": x.count("<w:sectPr"), "parts": len(parts)}
+            sheets = [n for n in parts if n.startswith("xl/worksheets/sheet")]
+            for n in sheets:
+                if b"<f>" in z.read(n) or b"<f " in z.read(n):
+                    return {"ok": False, "error": f"формула в {n}"}
+            return {"ok": True, "sheets": len(sheets), "parts": len(parts)}
+    except Exception as e:                                     # noqa: BLE001
+        return {"ok": False, "error": str(e)}
 
 
 def _rotate_for(angle: int, which: str, k: int, w: float, h: float) -> int:

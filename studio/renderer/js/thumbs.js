@@ -38,6 +38,12 @@ export class ThumbPanel {
     // раскладка — в следующем кадре: иначе ResizeObserver сообщает о «зацикливании»
     new ResizeObserver(() => requestAnimationFrame(() => this.layout())).observe(this.el);
     this.inner.addEventListener('pointerdown', e => this.onPointerDown(e));
+    this.inner.addEventListener('contextmenu', e => {                  // правая кнопка — меню страниц
+      const c = e.target.closest('.thumb');
+      if (!c || !this.doc) return;
+      e.preventDefault();
+      this.app.contextPage(c.dataset.uid, e.clientX, e.clientY);
+    });
     this.inner.addEventListener('dblclick', e => {
       const c = e.target.closest('.thumb'); if (c) this.app.viewer.scrollToUid(c.dataset.uid, true);
     });

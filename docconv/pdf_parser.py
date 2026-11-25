@@ -160,6 +160,8 @@ class PdfParser:
                             c = " "
                         elif c == "­" and cb[2] - cb[0] > 0.05:
                             c = "-"
+                        elif c and (ord(c[0]) < 32 or 0xD800 <= ord(c[0]) <= 0xDFFF or ord(c[0]) in (0xFFFE, 0xFFFF)):
+                            c = " "             # управляющие знаки из PDF недопустимы в DOCX/XLSX (файл не откроется)
                         text.append(c)
                         chars.append(Char(c=c, x0=round(ox, 3), x1=cb[2], bbox=cb))
                     if not chars:
@@ -311,4 +313,8 @@ class PdfParser:
 
 
 def parse_pdf(path: str | Path, pages: list[int] | None = None) -> DocumentModel:
-    return PdfParser(path).parse(pages)
+    parser = PdfParser(path)
+    try:
+        return parser.parse(pages)
+    finally:
+        parser.doc.close()          # иначе файл остаётся занятым (Windows не даст удалить временную папку)

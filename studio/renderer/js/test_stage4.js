@@ -235,8 +235,9 @@ export async function runStage4(app, { D, TMP, root, check, mouse, drag: drag0, 
     check('автосохранение: снимок несохранённого документа', n >= 1 && lst.some(i => i.key === doc.id), `${n}`);
     const before = app.docs.length;
     const rest = await app.autosave.recover(true);                       // как после сбоя
-    const rd = rest[0];
-    check('восстановление после сбоя: документ с правками, помечен несохранённым', app.docs.length === before + 1 && rd?.pages[0].edits?.some(e => e.type === 'rect') && rd.history.dirty);
+    const rd = rest.find(x => x.title === doc.title && x.pages[0]?.edits?.some(e => e.type === 'rect'));   // при полном прогоне восстанавливаются и другие документы
+    check('восстановление после сбоя: документ с правками, помечен несохранённым', app.docs.length === before + rest.length && rd && rd.history.dirty, `восстановлено: ${rest.length}`);
+    for (const x of rest.filter(z => z !== rd)) { x.history.markClean(); await app.closeDoc(x); }
     rd.history.markClean(); await app.closeDoc(rd);
     doc.history.markClean(); await app.closeDoc(doc);
   }

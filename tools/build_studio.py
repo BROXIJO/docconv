@@ -141,7 +141,7 @@ PyInstaller (загрузчик) — GPL 2.0 с исключением для з
 
 
 def selftest() -> bool:
-    step("Проверка собранной программы всем сценарием интерфейса (этапы 1–4)")
+    step("Проверка собранной программы всем сценарием интерфейса (этапы 1–4 и реальный документ)")
     tmp = ROOT / "out" / "studio" / "tmp"
     tmp.mkdir(parents=True, exist_ok=True)
     scan = tmp / "scan_ui.pdf"

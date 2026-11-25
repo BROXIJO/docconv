@@ -7,6 +7,7 @@ import { SearchPanel } from './search.js';
 import { ThumbPanel } from './thumbs.js';
 import * as tools from './tools.js';
 import * as F from './features.js';
+import * as CM from './contextmenu.js';
 import { setLayerView } from './pdf.js';
 import { LayersCmd } from './model.js';
 import { $, busy, confirm, dialog, field, fmtSize, h, plural, prompt, toast, withBusy } from './ui.js';
@@ -153,6 +154,9 @@ class App {
       it('info', 'Сочетания клавиш', () => F.helpDialog(this), 'F1'));
   }
   editImage() { return F.editImage(this); }
+  contextPage(uid, x, y) { return CM.pageMenu(this, uid, x, y); }
+  contextObject(uid, id, x, y) { return CM.objectMenu(this, uid, id, x, y); }
+  contextViewer(uid, pt, x, y) { return CM.viewerMenu(this, uid, pt, x, y); }
   /** Масштаб листа по надписи в штампе текущей страницы. */
   async detectScale() {
     const page = this.active?.pages.find(p => p.uid === this.viewer.currentUid);
@@ -216,7 +220,7 @@ class App {
     this.tabsEl.replaceChildren(...this.docs.map(d => {
       const t = h('div', { class: `tab ${d === this.active ? 'active' : ''}`, role: 'tab', 'data-id': d.id, title: d.path || d.title,
         onclick: e => { if (!e.target.closest('.tab-x')) this.activate(d); },
-        onauxclick: e => { if (e.button === 1) this.closeDoc(d); } },
+        onauxclick: e => { if (e.button === 1) this.closeDoc(d); }, oncontextmenu: e => { e.preventDefault(); CM.tabMenu(this, d, e.clientX, e.clientY); } },
         h('span', { class: 'tab-ic', html: icon('file', 15) }),
         h('span', { class: 'tab-title' }, d.title),
         d.history.dirty ? h('span', { class: 'dot', title: 'Есть несохранённые изменения' }) : null,
@@ -599,17 +603,37 @@ class App {
       return res;
     } catch (e) { toast(`Не удалось разбить: ${e.message}`, 'error', 8000); }
   }
-  async exportAs(format) {
+  /** Экспорт в Word/Excel — весь документ или выбранные страницы (pages). */
+  async exportAs(format, pages = null) {
     const d = this.active; if (!d) return;
     document.querySelectorAll('.dropdown.open').forEach(x => x.classList.remove('open'));
-    const p = await host.saveDialog({ title: format === 'docx' ? 'Экспорт в Word' : 'Экспорт в Excel', defaultPath: `${d.title}.${format}`,
+    const list = (pages || d.pages).filter(x => !x.tocPage);
+    const suffix = pages ? `_стр${d.indexOf(pages[0].uid) + 1}${pages.length > 1 ? `-${d.indexOf(pages.at(-1).uid) + 1}` : ''}` : '';
+    const p = this.testHooks?.saveAs || await host.saveDialog({ title: format === 'docx' ? 'Экспорт в Word' : 'Экспорт в Excel', defaultPath: `${d.title}${suffix}.${format}`,
       filters: [{ name: format === 'docx' ? 'Word' : 'Excel', extensions: [format] }] });
     if (!p) return;
     try {
-      const r = await withBusy('Экспорт', 'Анализ геометрии и сборка файла', () => host.core('export', { pages: d.spec(d.pages.filter(x => !x.tocPage)), out: p, format, marks: d.marks || null }));
+      const r = await withBusy('Экспорт', `${list.length} ${plural(list.length, 'страница', 'страницы', 'страниц')}: анализ геометрии и сборка файла`,
+        () => host.core('export', { pages: d.spec(list), out: p, format, marks: d.marks || null }));
       const warns = (r.issues || []).filter(i => i.level !== 'info').length;
       toast(`Экспорт готов${warns ? `, замечаний: ${warns}` : ''}`, warns ? 'warn' : 'ok', 6000, { label: 'Показать', run: () => host.showInFolder(p) });
+      this.lastExport = { path: p, ...r };
+      return r;
     } catch (e) { toast(`Экспорт не удался: ${e.message}`, 'error', 8000); }
+  }
+  /** Страницы — картинками PNG (одна — файлом, несколько — в папку). */
+  async exportImages(pages) {
+    const d = this.active; if (!d || !pages.length) return;
+    const one = pages.length === 1;
+    const out = this.testHooks?.saveAs || (one
+      ? await host.saveDialog({ title: 'Сохранить страницу как изображение', defaultPath: `${d.title}_стр${d.indexOf(pages[0].uid) + 1}.png`, filters: [{ name: 'PNG', extensions: ['png'] }] })
+      : await host.dirDialog({ title: 'Папка для изображений страниц' }));
+    if (!out) return;
+    try {
+      const r = await withBusy('Изображения страниц', `${pages.length} стр.`, () => host.core('export_images', { pages: d.spec(pages), out, dpi: 200, base: d.title }), { cancel: true });
+      toast(`Сохранено изображений: ${r.files.length}`, 'ok', 6000, { label: 'Показать', run: () => host.showInFolder(r.files[0]) });
+      return r;
+    } catch (e) { toast(`Не удалось: ${e.message}`, 'error', 7000); }
   }
 
   // ================================================================ цифровая подпись (.pfx / .p12, pyHanko)
@@ -729,6 +753,9 @@ class App {
       const k = e.key, ctrl = e.ctrlKey || e.metaKey, d = this.active;
       const keys = [
         [ctrl && !e.shiftKey && ['k', 'л'].includes(k.toLowerCase()), () => this.palette.open()],
+        [ctrl && !e.shiftKey && ['c', 'с'].includes(k.toLowerCase()) && d, () => CM.copyPages(this)],
+        [ctrl && !e.shiftKey && ['x', 'ч'].includes(k.toLowerCase()) && d, () => CM.copyPages(this, true)],
+        [ctrl && !e.shiftKey && ['v', 'м'].includes(k.toLowerCase()) && d && this.pageClip, () => CM.pastePages(this)],
         [ctrl && e.shiftKey && ['p', 'з'].includes(k.toLowerCase()), () => this.palette.open()],
         [ctrl && !e.shiftKey && ['l', 'д'].includes(k.toLowerCase()) && d, () => F.modes.present(this)],
         [ctrl && e.shiftKey && ['h', 'р'].includes(k.toLowerCase()) && d, () => F.modes.reading(this)],
