@@ -51,8 +51,18 @@ def _methods():
             issues = [i.__dict__ for i in an.model.issues]
         return {"path": out, "issues": issues}
 
+    from . import edits, sign
+
     return {
         "ping": lambda: {"ok": True, "pid": os.getpid()},
+        "page_objects": edits.page_objects,
+        "fonts_available": edits.fonts_available,
+        "page_annots": edits.page_annots,
+        "font_metrics": edits.font_metrics,
+        "sign": sign.sign_pdf,
+        "cert_info": sign.cert_info,
+        "verify_signatures": sign.verify,
+        "make_certificate": sign.make_certificate,
         "info": pages.info,
         "import": pages.import_file,
         "assemble": pages.assemble,

@@ -29,7 +29,8 @@ export function toast(text, kind = 'info', ms = 3600, action = null) {
 export function dialog({ title, body, ok = 'OK', cancel = 'Отмена', wide = false, onOk }) {
   return new Promise(resolve => {
     const back = h('div', { class: 'modal-back' });
-    const close = v => { back.classList.remove('in'); setTimeout(() => back.remove(), 180); resolve(v); };
+    // затухающее окно не должно перехватывать мышь (следующее действие пользователя — сразу по странице)
+    const close = v => { back.classList.remove('in'); back.style.pointerEvents = 'none'; setTimeout(() => back.remove(), 180); resolve(v); };
     const okBtn = h('button', { class: 'btn primary', onclick: async () => {
       const v = onOk ? await onOk() : true;
       if (v !== false && v !== undefined) close(v);

@@ -40,6 +40,7 @@ def info(path: str) -> dict:
         "encrypted": doc.needs_pass, "width": first.width, "height": first.height, "sizes": sizes,
         "toc": [[lvl, title, page - 1] for lvl, title, page in doc.get_toc(simple=True)],
         "title": (doc.metadata or {}).get("title") or Path(path).stem,
+        "sigflags": doc.get_sigflags() if doc.is_pdf else -1,       # >0 — в файле есть цифровые подписи
     }
     doc.close()
     return res
@@ -185,6 +186,14 @@ def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: 
             np_ = dst.new_page(pno=k if k < dst.page_count else -1, width=w, height=h)
             if kind == "separator":
                 _separator(np_, pg_.get("title", ""))
+    # 4) правки содержимого (текст, объекты, аннотации) — до поворота, в системе исходной страницы
+    if any(pg_.get("edits") for pg_ in pages):
+        from .edits import apply_edits
+        for k, pg_ in enumerate(pages):
+            if pg_.get("edits"):
+                apply_edits(dst[k], pg_["edits"])
+            if progress and k % 50 == 0:
+                progress(k, total, "Применение правок")
     for k, pg_ in enumerate(pages):
         rot = int(pg_.get("rotate", 0)) % 360
         if rot:

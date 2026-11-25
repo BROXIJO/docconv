@@ -1,6 +1,7 @@
 // Приложение: вкладки документов, панель инструментов, операции со страницами, горячие клавиши.
 import { icon } from './icons.js';
 import { Doc, RotateCmd, blankPage, deleteCmd, duplicateCmd, insertCmd, pageRef, separatorPage } from './model.js';
+import { Editor, rotMatrix } from './edits.js';
 import { forget } from './pdf.js';
 import { ThumbPanel } from './thumbs.js';
 import { $, busy, confirm, dialog, field, fmtSize, h, plural, prompt, toast, withBusy } from './ui.js';
@@ -20,6 +21,7 @@ class App {
     this.buildShell();
     this.thumbs = new ThumbPanel($('#thumbs-scroll'), this);
     this.viewer = new Viewer($('#viewer'), this);
+    this.editor = new Editor(this);
     this.bindKeys();
     this.bindDrop();
     host.onCoreEvent(ev => { if (ev.event === 'progress') busy.progress(ev.done, ev.total, ev.text); });
@@ -67,6 +69,9 @@ class App {
       sep(),
       b('extract', 'Извлечь выделенные страницы в файл', () => this.extract(), { label: 'Извлечь', act: 'sel' }),
       b('split', 'Разбить документ на файлы', () => this.splitDialog(), { label: 'Разбить', act: 'doc' }),
+      sep(),
+      b('certificate', 'Цифровая подпись сертификатом (.pfx / .p12)', () => this.signDigital(), { label: 'Подписать', act: 'doc' }),
+      h('span', { class: 'sig-chip', id: 'sig-chip', onclick: () => this.showSignatures() }),
       h('div', { class: 'spacer' }),
       b('zoom-out', 'Уменьшить (Ctrl+−)', () => this.viewer.zoomBy(1 / 1.2), { act: 'doc' }),
       h('button', { class: 'tool zoom-label', id: 'zoom-label', title: 'Натуральный размер (Ctrl+0)', onclick: () => this.viewer.setZoom(1), 'data-act': 'doc' }, '100 %'),
@@ -100,6 +105,8 @@ class App {
   }
   activate(doc) {
     if (!doc || doc === this.active) return;
+    this.editor?.finishText();
+    this.editor?.select(null);
     this.active = doc;
     this.thumbs.setDoc(doc);
     this.viewer.setDoc(doc);
@@ -108,6 +115,8 @@ class App {
   addDoc(doc) {
     this.docs.push(doc);
     doc.on(cmd => {
+      if (doc === this.active && this.editor.sel && !this.editor.editOf()) { this.editor.sel = null; this.editor.syncProps(); }   // правка исчезла (отмена)
+      else if (doc === this.active) this.editor.syncProps();
       this.viewer.doc === doc && this.viewer.layout();
       this.thumbs.doc === doc && this.thumbs.render();
       this.refresh();
@@ -143,6 +152,12 @@ class App {
     $('#st-hist').textContent = d ? `шагов отмены: ${d.history.undoStack.length}/${d.history.limit}` : '';
     document.title = d ? `${d.title}${d.history.dirty ? ' •' : ''} — DocConv Studio` : 'DocConv Studio';
     $('#doc-count').textContent = d ? d.pages.length : '';
+    const chip = $('#sig-chip'), sg = d?.signatures;
+    if (chip) {
+      chip.className = `sig-chip ${sg?.length ? (sg.every(x => x.intact) && !d.history.dirty ? 'ok' : 'bad') : ''}`;
+      chip.innerHTML = sg?.length ? icon('lock', 14) + `<span>${sg.every(x => x.intact) ? (d.history.dirty ? 'Подпись слетит при сохранении' : `Подписано (${sg.length})`) : 'Подпись нарушена'}</span>` : '';
+      chip.title = sg?.length ? 'Цифровые подписи документа — подробнее' : '';
+    }
   }
   status(text) { $('#st-msg').textContent = text; clearTimeout(this._st); this._st = setTimeout(() => { $('#st-msg').textContent = ''; }, 4000); }
   onCurrentPage(i, uid) {
@@ -200,6 +215,7 @@ class App {
           if (pages.length) doc.selection = new Set([pages[0].uid]);
           this.addDoc(doc);
           opened.push(doc);
+          if (r.sigflags > 0) this.checkSignatures(doc, p);
           if (r.converted) toast(`«${name}» открыт как страницы (преобразован в PDF). Сохранение — в новый PDF.`, 'info', 5000);
         } catch (e) {
           toast(`Не удалось открыть «${p.split(/[\\/]/).pop()}»: ${e.message}`, 'error', 7000);
@@ -267,8 +283,8 @@ class App {
   dragEnded() { clearTimeout(this._tabT); this._tabDoc = null; for (const t of this.tabsEl.children) t.classList.remove('drop-hover'); }
 
   // ================================================================ команды со страницами
-  undo() { const c = this.active?.history.undo(); if (c) this.status(`Отменено: ${c.label}`); }
-  redo() { const c = this.active?.history.redo(); if (c) this.status(`Повторено: ${c.label}`); }
+  undo() { this.editor.finishText(); const c = this.active?.history.undo(); if (c) this.status(`Отменено: ${c.label}`); }
+  redo() { this.editor.finishText(); const c = this.active?.history.redo(); if (c) this.status(`Повторено: ${c.label}`); }
   rotate(delta) { const u = this.selectedUids(); if (u.length) this.active.run(new RotateCmd(this.active, u, delta)); }
   duplicate() { const u = this.selectedUids(); if (u.length) this.active.run(duplicateCmd(this.active, u)); }
   remove() {
@@ -339,11 +355,14 @@ class App {
     return this.writePdf(doc, p);
   }
   async writePdf(doc, path) {
+    this.editor.finishText();
+    if (doc.signatures?.length && !await confirm('Цифровые подписи', 'Документ подписан. При сохранении файл собирается заново, и цифровые подписи перестанут действовать. Сохранить всё равно?', 'Сохранить', 'Отмена')) return false;
     try {
       const r = await withBusy('Сохранение', path.split(/[\\/]/).pop(), () => host.core('assemble', { ...this.savePlan(doc), out: path }));
       if (r.remap && Object.keys(r.remap).length) this.remapSources(r.remap);
       doc.path = path;
       doc.title = path.split(/[\\/]/).pop().replace(/\.pdf$/i, '');
+      doc.signatures = null;
       doc.history.markClean();
       toast(`Сохранено: ${r.pages} ${plural(r.pages, 'страница', 'страницы', 'страниц')}, ${fmtSize(r.size)} за ${(r.seconds).toFixed(1).replace('.', ',')} с`, 'ok');
       this.refresh();
@@ -422,10 +441,116 @@ class App {
     } catch (e) { toast(`Экспорт не удался: ${e.message}`, 'error', 8000); }
   }
 
+  // ================================================================ цифровая подпись (.pfx / .p12, pyHanko)
+  async checkSignatures(doc, path) {
+    try {
+      const r = await host.core('verify_signatures', { path });
+      doc.signatures = r.signatures;
+      this.refresh();
+      if (r.signatures.length) {
+        const ok = r.signatures.every(s => s.intact);
+        toast(ok ? `Документ подписан: ${r.signatures.map(s => s.signer.replace(/^Common Name:\s*/, '')).join(', ')}. Подписи целы.` : 'Внимание: документ изменён после подписания — подпись нарушена.', ok ? 'ok' : 'error', 6000,
+          { label: 'Подробнее', run: () => this.showSignatures(doc) });
+      }
+    } catch (e) { console.warn('verify', e.message); }
+  }
+  async showSignatures(doc = this.active) {
+    const sg = doc?.signatures;
+    if (!sg?.length) return;
+    const fmt = t => t ? new Date(t).toLocaleString('ru') : '—';
+    await dialog({ title: 'Цифровые подписи', wide: true, cancel: null, ok: 'Закрыть', body: h('div', { class: 'sig-list' }, ...sg.map(s => h('div', { class: `sig-item ${s.intact ? 'ok' : 'bad'}` },
+      h('span', { class: 'sig-ic', html: icon(s.intact ? 'check-circle' : 'alert', 22) }),
+      h('div', {}, h('b', {}, s.signer.replace(/^Common Name:\s*/, '')),
+        h('div', { class: 'muted' }, `${s.field} · ${fmt(s.time)}`),
+        h('div', {}, s.intact ? (s.coverage === 'ENTIRE_FILE' ? 'Документ не изменялся после подписания.' : 'Подпись цела; после неё в файл добавлены изменения (например, следующая подпись).') : 'Документ изменён после подписания — подпись недействительна.'),
+        s.self_signed ? h('div', { class: 'hint' }, 'Сертификат самоподписанный: личность подписанта не подтверждена удостоверяющим центром.') : null))),
+      doc.history.dirty ? h('p', { class: 'warn-text' }, 'В документе есть несохранённые изменения: при сохранении подписи перестанут действовать.') : null) });
+  }
+  async createCertificate() {
+    const name = h('input', { type: 'text', placeholder: 'Фамилия Имя Отчество' });
+    const org = h('input', { type: 'text', placeholder: 'необязательно' });
+    const p1 = h('input', { type: 'password', autocomplete: 'new-password' }), p2 = h('input', { type: 'password', autocomplete: 'new-password' });
+    const r = await dialog({ title: 'Создать свой сертификат', ok: 'Создать…', body: h('div', {},
+      h('p', { class: 'muted' }, 'Самоподписанный сертификат RSA-2048 для подписи своих документов. Подпись будет криптографически надёжной, но личность не подтверждена удостоверяющим центром.'),
+      field('Имя владельца', name), field('Электронная почта', org), field('Пароль', p1, 'Не меньше 6 символов; без него сертификатом нельзя воспользоваться'), field('Пароль ещё раз', p2)),
+      onOk: () => {
+        if (!name.value.trim()) return toast('Укажите имя.', 'warn'), false;
+        if (p1.value.length < 6) return toast('Пароль слишком короткий.', 'warn'), false;
+        if (p1.value !== p2.value) return toast('Пароли не совпадают.', 'warn'), false;
+        return { name: name.value.trim(), email: org.value.trim(), password: p1.value };
+      } });
+    if (!r) return null;
+    const out = await host.saveDialog({ title: 'Сохранить сертификат', defaultPath: `${r.name.replace(/[\\/:*?"<>|]+/g, '_')}.pfx`, filters: [{ name: 'Сертификат', extensions: ['pfx'] }] });
+    if (!out) return null;
+    try {
+      await host.core('make_certificate', { out, name: r.name, password: r.password, email: r.email });
+      toast('Сертификат создан. Храните файл и пароль в надёжном месте.', 'ok', 6000);
+      return out;
+    } catch (e) { toast(`Не удалось создать сертификат: ${e.message}`, 'error', 8000); return null; }
+  }
+  async signDigital() {
+    const d = this.active; if (!d) return;
+    this.editor.finishText();
+    const pfx = h('input', { type: 'text', placeholder: 'Файл сертификата .pfx или .p12', value: localStorage.getItem('pfx-path') || '' });
+    const info = h('div', { class: 'cert-info' });
+    const pick = h('button', { class: 'btn', onclick: async () => { const p = await host.openDialog({ title: 'Сертификат', filters: [{ name: 'Сертификат', extensions: ['pfx', 'p12'] }] }); if (p.length) { pfx.value = p[0]; info.textContent = ''; } } }, 'Обзор…');
+    const pw = h('input', { type: 'password', autocomplete: 'off', placeholder: 'Пароль сертификата' });
+    const test = async () => {
+      try {
+        const c = await host.core('cert_info', { pfx: pfx.value, password: pw.value });
+        info.className = 'cert-info ok';
+        info.textContent = `${c.subject.replace(/^Common Name:\s*/, '')} · ${c.key} · действует до ${new Date(c.not_after).toLocaleDateString('ru')}${c.self_signed ? ' · самоподписанный' : ''}`;
+        return c;
+      } catch (e) { info.className = 'cert-info bad'; info.textContent = e.message.replace(/^.*?:\s*(?=Не удалось)/, ''); return null; }
+    };
+    const reason = h('input', { type: 'text', value: localStorage.getItem('sig-reason') || 'Согласовано' });
+    const place = h('input', { type: 'text', value: localStorage.getItem('sig-place') || '' , placeholder: 'город (необязательно)' });
+    const vis = h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true }), 'Видимая подпись — рамка с именем и датой на странице');
+    const mk = h('button', { class: 'link', onclick: async () => { const p = await this.createCertificate(); if (p) { pfx.value = p; info.textContent = 'Введите пароль нового сертификата'; } } }, 'Нет сертификата? Создать свой…');
+    const r = await dialog({ title: 'Подписать документ', wide: true, ok: 'Далее', body: h('div', {},
+      field('Сертификат', h('div', { class: 'row' }, pfx, pick)), field('Пароль', h('div', { class: 'row' }, pw, h('button', { class: 'btn', onclick: test }, 'Проверить'))), info,
+      h('div', { class: 'row' }, field('Причина', reason), field('Место', place)), vis, mk,
+      h('p', { class: 'hint' }, 'Подпись ставится на сохранённую копию документа со всеми правками. После подписания любое изменение файла сделает подпись недействительной.')),
+      onOk: async () => {
+        if (!pfx.value) return toast('Выберите файл сертификата.', 'warn'), false;
+        const c = await test(); if (!c) return false;
+        return { pfx: pfx.value, password: pw.value, reason: reason.value.trim(), location: place.value.trim(), visible: vis.querySelector('input').checked };
+      } });
+    if (!r) return;
+    localStorage.setItem('pfx-path', r.pfx); localStorage.setItem('sig-reason', r.reason); localStorage.setItem('sig-place', r.location);
+    let area = null;
+    if (r.visible) {
+      area = await this.editor.pickArea('Растяните рамку для подписи на странице. Esc — подписать без видимой рамки.');
+      if (area && !area.rect) area = null;
+    }
+    const out = this.testHooks?.saveAs || await host.saveDialog({ title: 'Сохранить подписанный PDF', defaultPath: `${(d.path || d.title).replace(/\.pdf$/i, '')}_подписан.pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
+    if (!out) return;
+    try {
+      const res = await withBusy('Подписание', 'Сборка документа и подпись', async () => {
+        const plan = this.savePlan(d);
+        const a = await host.core('assemble', { ...plan, out });
+        let page = 0, rect = null;
+        if (area) {
+          const pg = d.pages.find(p => p.uid === area.uid);
+          const body = plan.toc_page ? d.pages.filter(p => !p.tocPage) : d.pages;
+          page = body.findIndex(p => p.uid === area.uid) + (a.pages - plan.pages.length);
+          const m = rotMatrix(pg), [x0, y0, x1, y1] = area.rect;
+          const q = [m.transformPoint(new DOMPoint(x0, y0)), m.transformPoint(new DOMPoint(x1, y1))];
+          rect = [Math.min(q[0].x, q[1].x), Math.min(q[0].y, q[1].y), Math.max(q[0].x, q[1].x), Math.max(q[0].y, q[1].y)];
+        }
+        return host.core('sign', { path: out, out, pfx: r.pfx, password: r.password, page, rect, reason: r.reason, location: r.location });
+      });
+      toast(`Документ подписан: ${res.signer}`, 'ok', 6000, { label: 'Показать', run: () => host.showInFolder(out) });
+      await this.openPaths([out]);                     // откроется вкладкой, подписи проверятся при открытии
+      return res;
+    } catch (e) { toast(`Не удалось подписать: ${e.message}`, 'error', 9000); }
+  }
+
   // ================================================================ клавиатура, тема, закрытие
   bindKeys() {
     window.addEventListener('keydown', e => {
-      if (e.target.closest('input, textarea, select, .modal-back')) return;
+      if (e.target.closest('input, textarea, select, .modal-back, [contenteditable]')) return;
+      if (this.active && this.editor.onKey(e)) { e.preventDefault(); return; }
       const k = e.key, ctrl = e.ctrlKey || e.metaKey, d = this.active;
       const keys = [
         [ctrl && !e.shiftKey && k.toLowerCase() === 'o', () => this.openDialog()],

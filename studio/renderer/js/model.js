@@ -53,11 +53,30 @@ export class Doc {
   run(cmd) { this.history.exec(cmd); return cmd; }
   // спецификация для Python-ядра
   spec(pages = this.pages) {
-    return pages.map(p => p.kind === 'pdf'
-      ? { kind: 'pdf', src: p.src, index: p.index, rotate: p.rotate }
-      : { kind: p.kind, width: p.w, height: p.h, title: p.title || '' });
+    return pages.map(p => {
+      const s = p.kind === 'pdf'
+        ? { kind: 'pdf', src: p.src, index: p.index, rotate: p.rotate }
+        : { kind: p.kind, width: p.w, height: p.h, title: p.title || '', rotate: p.rotate };
+      if (p.edits?.length) s.edits = p.edits.map(specEdit);
+      return s;
+    });
   }
 }
+
+// --------------------------------------------------------------- правки содержимого страниц
+let EV = 0;
+/** Поля только для интерфейса (превью картинки, цвет фона) в ядро не передаются. */
+function specEdit(e) { const { preview, bg, ...rest } = e; return rest; }
+
+/** Правки одной страницы: страница заменяется новым объектом (неизменяемость), поиск — по uid,
+ *  поэтому команда корректна после перестановок и поворотов при любом порядке отмены. */
+export class EditCmd {
+  constructor(doc, uid, next, label) { this.doc = doc; this.uid = uid; this.next = next; this.prev = null; this.label = label; this.toast = false; }
+  set(edits) { this.doc.pages = this.doc.pages.map(p => p.uid === this.uid ? { ...p, edits, ev: ++EV } : p); }
+  do() { if (this.prev === null) this.prev = this.doc.pages.find(p => p.uid === this.uid)?.edits || []; this.set(this.next); }
+  undo() { this.set(this.prev); }
+}
+export const editId = () => `e${Date.now().toString(36)}${(++seq).toString(36)}`;
 
 // --------------------------------------------------------------- команды
 class ReorderCmd {

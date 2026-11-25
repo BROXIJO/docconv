@@ -154,7 +154,8 @@ ipcMain.handle('dialog:dir', async (_e, opts) => {
 });
 ipcMain.handle('shell:show', (_e, p) => shell.showItemInFolder(p));
 ipcMain.handle('app:close-confirmed', () => { win.forceClose = true; win.close(); });
-ipcMain.handle('app:info', () => ({ test: !!TEST_OUT, root: ROOT, version: require('./package.json').version }));
+const TEST_PART = (process.argv.find(a => a.startsWith('--test-part=')) || '').split('=')[1] || 'all';
+ipcMain.handle('app:info', () => ({ test: !!TEST_OUT, part: TEST_PART, root: ROOT, version: require('./package.json').version }));
 
 // ---- автоматические замеры: настоящие события мыши и снимки окна
 ipcMain.handle('test:mouse', async (_e, events) => {

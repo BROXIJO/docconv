@@ -1,6 +1,7 @@
 // Автоматический сценарий замеров (запуск: electron . --test-scenario=отчёт.json).
 // Действия выполняются так же, как у пользователя: настоящие события мыши через основной процесс.
 import { RotateCmd } from './model.js';
+import { runEdits } from './test_edits.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const frame = () => new Promise(r => requestAnimationFrame(r));
@@ -65,7 +66,7 @@ export async function run(app) {
     { type: 'mouseUp', x: Math.round(p.x), y: Math.round(p.y), button: 'left', clickCount: 1, modifiers: mods }, { wait: 60 }]);
   const label = p => (p.kind === 'pdf' ? p.index + 1 : p.kind);
 
-  try {
+  if (info.part === 'all' || info.part === 'pages') try {
     for (const n of [1, 100, 1000]) {
       const S = report.scenarios[`pages_${n}`] = {};
       const painted0 = app.thumbs.stats.painted;
@@ -190,6 +191,11 @@ export async function run(app) {
     app.applyTheme('light');
   } catch (e) {
     check('сценарий выполнен без исключений', false, e.stack || String(e));
+  }
+  if (info.part === 'all' || info.part === 'edits') try {
+    await runEdits(app, { D, TMP, check, mouse, drag, click, report });
+  } catch (e) {
+    check('сценарий правки выполнен без исключений', false, e.stack || String(e));
   }
   report.failed = report.checks.filter(c => !c.ok).length;
   report.finished = new Date().toISOString();

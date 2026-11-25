@@ -4,6 +4,7 @@
 import { cached, pause, renderPage, resume } from './pdf.js';
 import { clonePage, insertCmd, moveCmd } from './model.js';
 import { h } from './ui.js';
+import { paintEdits } from './edits.js';
 
 export const THUMB_W = 128, BOX_H = 172, LABEL_H = 26, GAP_X = 18, GAP_Y = 10, PAD = 14;
 const CELL_W = THUMB_W + GAP_X, CELL_H = BOX_H + LABEL_H + GAP_Y;
@@ -172,7 +173,7 @@ export class ThumbPanel {
   }
   paint(cell, page, d) {
     const box = fitBox(page);
-    const key = `${page.kind}|${page.src || ''}|${page.index ?? ''}|${page.rotate}|${page.title || ''}`;
+    const key = `${page.kind}|${page.src || ''}|${page.index ?? ''}|${page.rotate}|${page.title || ''}|${page.ev || 0}`;
     if (cell._key === key) return;
     cell._key = key;
     const frame = cell.firstChild, canvas = frame.firstChild;
@@ -182,7 +183,10 @@ export class ThumbPanel {
     canvas.width = Math.round(box.w * dpr); canvas.height = Math.round(box.h * dpr);
     const draw = bmp => {
       if (cell._key !== key) return;
-      canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      // правки страницы поверх (текст, фигуры, подписи); картинка догрузится — перерисуем
+      if (page.edits?.length) paintEdits(ctx, page, canvas.width / ((page.rotate || 0) % 180 ? page.h : page.w), () => { cell._key = null; this.render(); });
       frame.classList.add('ready');
       this.stats.painted++;
     };

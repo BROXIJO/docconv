@@ -1,0 +1,988 @@
+// Правка содержимого страниц: инструменты, слой правок поверх страницы (SVG), выделение,
+// перемещение и изменение размера, панель свойств, правка существующего текста, подписи.
+// Координаты правок — пункты PDF видимой страницы исходного файла (верх-лево), поворот редактора
+// применяется к слою целиком. Раскладка текста совпадает с ядром (docconv/core/edits.py).
+import { icon } from './icons.js';
+import { EditCmd, editId } from './model.js';
+import { $, dialog, field, h, toast } from './ui.js';
+
+export const LINE_K = 1.25, ASC_K = 0.9;
+const NS = 'http://www.w3.org/2000/svg';
+const COLORS = ['#141a23', '#e5372b', '#f08c00', '#ffd400', '#12a150', '#2f6bff', '#7b3fe4', '#ffffff'];
+const FONTS = ['Arial', 'Times New Roman', 'Calibri', 'Cambria', 'Georgia', 'Verdana', 'Tahoma', 'Segoe UI', 'Courier New', 'Consolas', 'PT Sans', 'PT Serif', 'GOST Common'];
+const SCRIPT_FONTS = ['Segoe Script', 'Segoe Print', 'Gabriola', 'Lucida Handwriting', 'Monotype Corsiva', 'Ink Free'];
+
+export const TOOLS = [
+  // [ключ, иконка, подсказка, клавиша]
+  ['select', 'cursor', 'Выбор и перемещение объектов', 'V'],
+  ['edittext', 'text-edit', 'Править текст документа', 'E'],
+  ['text', 'textbox', 'Добавить текст', 'T'],
+  ['image', 'image', 'Вставить изображение', 'I'],
+  ['signature', 'signature', 'Подпись от руки / печать', 'G'],
+  null,
+  ['highlight', 'highlight', 'Выделить текст маркером', 'H'],
+  ['underline', 'underline', 'Подчеркнуть текст', 'U'],
+  ['strike', 'strike', 'Зачеркнуть текст', 'K'],
+  ['note', 'note', 'Заметка', 'N'],
+  null,
+  ['rect', 'rect', 'Прямоугольник', 'R'],
+  ['ellipse', 'ellipse', 'Эллипс', 'O'],
+  ['line', 'line', 'Линия', 'L'],
+  ['arrow', 'arrow', 'Стрелка', 'A'],
+  ['ink', 'pen', 'Карандаш', 'P'],
+  ['whiteout', 'whiteout', 'Замазка (закрасить область)', 'W'],
+];
+const STICKY = new Set(['ink', 'highlight', 'underline', 'strike', 'edittext']);   // инструмент остаётся после действия
+const LABELS = { text: 'Текст', textedit: 'Правка текста', image: 'Изображение', imgedit: 'Изображение документа', whiteout: 'Замазка', rect: 'Прямоугольник',
+  ellipse: 'Эллипс', line: 'Линия', arrow: 'Стрелка', ink: 'Рисунок', highlight: 'Выделение', underline: 'Подчёркивание', strike: 'Зачёркивание', note: 'Заметка' };
+const DEFAULTS = {
+  text: { font: 'Arial', size: 12, color: '#141a23', bold: false, italic: false, align: 0, opacity: 1 },
+  textedit: {},
+  rect: { stroke: '#e5372b', fill: null, width: 2, opacity: 1 },
+  ellipse: { stroke: '#e5372b', fill: null, width: 2, opacity: 1 },
+  line: { stroke: '#e5372b', width: 2, opacity: 1 },
+  arrow: { stroke: '#e5372b', width: 2, opacity: 1 },
+  ink: { stroke: '#2f6bff', width: 2, opacity: 1 },
+  highlight: { color: '#ffd400', opacity: 0.45 },
+  underline: { color: '#12a150', opacity: 1 },
+  strike: { color: '#e5372b', opacity: 1 },
+  note: { color: '#ffc400' },
+  whiteout: { fill: '#ffffff' },
+  image: { opacity: 1 },
+};
+const PROPS = {   // какие свойства показывать
+  text: ['color', 'font', 'size', 'style', 'align', 'opacity'], textedit: ['color', 'font', 'size', 'style'],
+  rect: ['stroke', 'fill', 'width', 'opacity'], ellipse: ['stroke', 'fill', 'width', 'opacity'],
+  line: ['stroke', 'width', 'opacity'], arrow: ['stroke', 'width', 'opacity'], ink: ['stroke', 'width', 'opacity'],
+  highlight: ['color', 'opacity'], underline: ['color', 'opacity'], strike: ['color', 'opacity'], note: ['color'],
+  whiteout: ['fill'], image: ['opacity'], imgedit: [],
+};
+
+// ====================================================================== геометрия
+/** Матрица «страница → экран (пункты)» для поворота редактора. */
+export function rotMatrix(page) {
+  const { w, h: hh } = page, r = ((page.rotate || 0) % 360 + 360) % 360;
+  return r === 90 ? new DOMMatrix([0, 1, -1, 0, hh, 0]) : r === 180 ? new DOMMatrix([-1, 0, 0, -1, w, hh])
+    : r === 270 ? new DOMMatrix([0, -1, 1, 0, 0, w]) : new DOMMatrix();
+}
+const norm = r => [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
+export function bbox(e) {
+  if (e.rect && e.type !== 'imgedit') return e.type === 'note' ? [e.rect[0], e.rect[1], e.rect[0] + 20, e.rect[1] + 20] : norm(e.rect);
+  if (e.type === 'imgedit') return e.rect ? norm(e.rect) : norm(e.from);
+  const pts = e.points || e.paths?.flat() || e.rects?.flatMap(r => [[r[0], r[1]], [r[2], r[3]]]) || [];
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+function moved(e, dx, dy) {
+  const r = a => [a[0] + dx, a[1] + dy, a[2] + dx, a[3] + dy];
+  const p = a => [a[0] + dx, a[1] + dy];
+  const o = { ...e };
+  if (e.type === 'imgedit') { if (e.rect) o.rect = r(e.rect); return o; }
+  if (e.rect) o.rect = r(e.rect);
+  if (e.origin) o.origin = p(e.origin);
+  if (e.points) o.points = e.points.map(p);
+  if (e.paths) o.paths = e.paths.map(path => path.map(p));
+  if (e.rects) o.rects = e.rects.map(r);
+  return o;
+}
+function resized(e, handle, x, y, keepRatio) {
+  if (e.type === 'line' || e.type === 'arrow') {
+    const pts = e.points.map(p => p.slice()); pts[handle === 'p0' ? 0 : 1] = [x, y];
+    return { ...e, points: pts };
+  }
+  let [x0, y0, x1, y1] = bbox(e);
+  if (handle.includes('w')) x0 = Math.min(x, x1 - 4); if (handle.includes('e')) x1 = Math.max(x, x0 + 4);
+  if (handle.includes('n')) y0 = Math.min(y, y1 - 4); if (handle.includes('s')) y1 = Math.max(y, y0 + 4);
+  if (keepRatio) {
+    const [a0, b0, a1, b1] = bbox(e), k = (a1 - a0) / (b1 - b0);
+    if (handle.length === 2) { const hh = (x1 - x0) / k; if (handle.includes('n')) y0 = y1 - hh; else y1 = y0 + hh; }
+  }
+  const rect = [x0, y0, x1, y1];
+  if (e.type === 'imgedit') return { ...e, rect };
+  if (e.type === 'ink') {          // масштабирование рисунка
+    const [a0, b0, a1, b1] = bbox(e), sx = (x1 - x0) / Math.max(1, a1 - a0), sy = (y1 - y0) / Math.max(1, b1 - b0);
+    return { ...e, paths: e.paths.map(path => path.map(([px, py]) => [x0 + (px - a0) * sx, y0 + (py - b0) * sy])) };
+  }
+  return { ...e, rect };
+}
+
+// ====================================================================== текст
+const measureCtx = document.createElement('canvas').getContext('2d');
+export function fontCss(e, size = e.size) { return `${e.italic ? 'italic ' : ''}${e.bold ? '700 ' : '400 '}${size}px "${e.font || 'Arial'}"`; }
+// Ширины знаков — из того же файла шрифта, что использует ядро при сборке PDF (браузер на Windows
+// даёт ширины с погрешностью ~0,5 % и округляет их на мелком кегле). Пока таблица не загружена —
+// измерение браузером крупным кеглем.
+const metrics = new Map();
+let metricsListener = null;
+export function onMetrics(fn) { metricsListener = fn; }
+const mkey = e => `${e.font || 'Arial'}|${!!e.bold}|${!!e.italic}`;
+export function ensureMetrics(e) {
+  const k = mkey(e);
+  if (metrics.has(k) || !window.host) return;
+  metrics.set(k, null);
+  window.host.core('font_metrics', { family: e.font || 'Arial', bold: !!e.bold, italic: !!e.italic })
+    .then(r => { metrics.set(k, { adv: new Map(Object.entries(r.adv).map(([c, v]) => [+c, v])), def: r.default }); metricsListener?.(); })
+    .catch(() => {});
+}
+export function metricsReady(e) { return !!metrics.get(mkey(e)); }
+export function textWidth(text, e, size = e.size) {
+  const m = metrics.get(mkey(e));
+  if (m) { let w = 0; for (const ch of text) w += m.adv.get(ch.codePointAt(0)) ?? m.def; return w * size; }
+  ensureMetrics(e);
+  measureCtx.font = fontCss(e, 1000); measureCtx.fontKerning = 'none';
+  return measureCtx.measureText(text).width * size / 1000;
+}
+/** Жадный перенос по словам — тот же алгоритм, что в ядре. */
+export function wrapText(text, e, width) {
+  const out = [];
+  for (const para of (text || '').replace(/\r\n/g, '\n').split('\n')) {
+    let cur = '';
+    for (const w of para.split(' ')) {
+      const cand = cur === '' ? w : `${cur} ${w}`;
+      if (cur !== '' && textWidth(cand, e) > width + 0.01) { out.push(cur); cur = w; } else cur = cand;
+    }
+    out.push(cur);
+  }
+  return out;
+}
+function textLayout(e) {
+  const [x0, y0, x1] = e.rect, size = e.size || 12, align = e.align || 0;
+  return wrapText(e.text, e, x1 - x0).map((ln, i) => {
+    const w = textWidth(ln, e);
+    return { text: ln, x: align === 0 ? x0 : align === 1 ? x0 + (x1 - x0 - w) / 2 : x1 - w, y: y0 + ASC_K * size + i * LINE_K * size, w };
+  });
+}
+function textHeight(e) { const n = Math.max(1, wrapText(e.text, e, e.rect[2] - e.rect[0]).length); return ASC_K * e.size + (n - 1) * LINE_K * e.size + 0.35 * e.size; }
+
+// ====================================================================== SVG-отрисовка правки
+function s(tag, attrs = {}, ...kids) {
+  const el = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null && v !== false) el.setAttribute(k, v);
+  for (const c of kids) if (c) el.append(c);
+  return el;
+}
+function arrowHead(e) {
+  const [[ax, ay], [bx, by]] = e.points, w = e.width || 2;
+  const ang = Math.atan2(by - ay, bx - ax), len = Math.max(8, w * 4.5);
+  const p = a => `${bx - len * Math.cos(ang + a)},${by - len * Math.sin(ang + a)}`;
+  return `${p(0.5)} ${bx},${by} ${p(-0.5)}`;
+}
+export function svgEdit(e, opts = {}) {
+  const g = s('g', { 'data-id': e.id, class: `ed ed-${e.type}`, opacity: e.opacity != null && e.opacity < 1 && e.type !== 'highlight' ? e.opacity : null });
+  const r = e.rect ? norm(e.rect) : null;
+  switch (e.type) {
+    case 'text':
+      for (const ln of textLayout(e)) if (ln.text) g.append(s('text', { x: ln.x, y: ln.y, textLength: metricsReady(e) && ln.w > 0 ? ln.w : null, lengthAdjust: 'spacing', style: `font:${fontCss(e)};font-kerning:none;white-space:pre;text-rendering:geometricPrecision`, fill: e.color || '#000' }, document.createTextNode(ln.text)));
+      if (!e.text) g.append(s('rect', { x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1], class: 'empty-box' }));
+      break;
+    case 'textedit': {
+      const [x0, y0, x1, y1] = e.rect;
+      g.append(s('rect', { x: x0 - 0.6, y: y0 - 0.3, width: x1 - x0 + 1.2, height: y1 - y0 + 0.6, fill: e.bg || '#fff' }));
+      if (e.text) g.append(s('text', { x: e.origin[0], y: e.origin[1], textLength: metricsReady(e) ? textWidth(e.text, e) : null, lengthAdjust: 'spacing', style: `font:${fontCss(e)};font-kerning:none;white-space:pre;text-rendering:geometricPrecision`, fill: e.color || '#000' }, document.createTextNode(e.text)));
+      break;
+    }
+    case 'image':
+      g.append(s('image', { href: e.data, x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1], preserveAspectRatio: 'none' }));
+      break;
+    case 'imgedit': {
+      const f = e.from;
+      g.append(s('rect', { x: f[0], y: f[1], width: f[2] - f[0], height: f[3] - f[1], fill: e.bg || '#fff' }));
+      if (e.rect && e.preview) g.append(s('image', { href: e.preview, x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1], preserveAspectRatio: 'none' }));
+      break;
+    }
+    case 'whiteout':
+      g.append(s('rect', { x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1], fill: e.fill || '#fff' }));
+      break;
+    case 'rect':
+      g.append(s('rect', { x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1], fill: e.fill || 'none', stroke: e.stroke, 'stroke-width': e.width }));
+      break;
+    case 'ellipse':
+      g.append(s('ellipse', { cx: (r[0] + r[2]) / 2, cy: (r[1] + r[3]) / 2, rx: (r[2] - r[0]) / 2, ry: (r[3] - r[1]) / 2, fill: e.fill || 'none', stroke: e.stroke, 'stroke-width': e.width }));
+      break;
+    case 'line': case 'arrow': {
+      const [[ax, ay], [bx, by]] = e.points;
+      g.append(s('line', { x1: ax, y1: ay, x2: bx, y2: by, stroke: e.stroke, 'stroke-width': e.width, 'stroke-linecap': 'round' }));
+      if (e.type === 'arrow') g.append(s('polyline', { points: arrowHead(e), fill: 'none', stroke: e.stroke, 'stroke-width': e.width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+      break;
+    }
+    case 'ink':
+      for (const path of e.paths) g.append(s('path', { d: 'M' + path.map(p => `${p[0].toFixed(2)},${p[1].toFixed(2)}`).join('L'), fill: 'none', stroke: e.stroke, 'stroke-width': e.width, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+      break;
+    case 'highlight':
+      for (const q of e.rects) g.append(s('rect', { x: q[0], y: q[1], width: q[2] - q[0], height: q[3] - q[1], fill: e.color, 'fill-opacity': e.opacity ?? 0.45, style: 'mix-blend-mode:multiply' }));
+      break;
+    case 'underline': case 'strike':
+      for (const q of e.rects) {
+        const y = e.type === 'underline' ? q[3] - (q[3] - q[1]) * 0.07 : (q[1] + q[3]) / 2;
+        g.append(s('line', { x1: q[0], y1: y, x2: q[2], y2: y, stroke: e.color, 'stroke-width': Math.max(0.8, (q[3] - q[1]) * 0.07) }));
+      }
+      break;
+    case 'note': {
+      const [x, y] = e.rect;
+      g.append(s('path', { d: `M${x + 2},${y + 1}h16a2,2 0 0 1 2,2v10a2,2 0 0 1 -2,2h-8l-5,4v-4h-3a2,2 0 0 1 -2,-2v-10a2,2 0 0 1 2,-2z`, fill: e.color || '#ffc400', stroke: '#8a6a00', 'stroke-width': 0.8 }),
+        s('path', { d: `M${x + 5},${y + 6}h10M${x + 5},${y + 10}h7`, stroke: '#5a4500', 'stroke-width': 1.1 }),
+        s('title', {}, document.createTextNode(e.text || 'Заметка')));
+      break;
+    }
+  }
+  if (opts.hit) {
+    const b = bbox(e), pad = 3;
+    g.append(s('rect', { x: b[0] - pad, y: b[1] - pad, width: b[2] - b[0] + 2 * pad, height: b[3] - b[1] + 2 * pad, class: 'hit' }));
+  }
+  return g;
+}
+
+// ====================================================================== отрисовка на холсте (миниатюры)
+const imgCache = new Map();
+function imageFor(data, onload) {
+  let im = imgCache.get(data);
+  if (!im) { im = new Image(); im.onload = onload; im.src = data; imgCache.set(data, im); }
+  return im.complete && im.naturalWidth ? im : null;
+}
+export function paintEdits(ctx, page, scale, onImage) {
+  if (!page.edits?.length) return;
+  ctx.save();
+  const m = rotMatrix(page);
+  ctx.setTransform(new DOMMatrix().scale(scale).multiply(m));
+  for (const e of page.edits) {
+    ctx.globalAlpha = e.type === 'highlight' ? (e.opacity ?? 0.45) : (e.opacity ?? 1);
+    const r = e.rect ? norm(e.rect) : null;
+    const strokeOf = (c, w) => { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; };
+    switch (e.type) {
+      case 'text': ctx.fillStyle = e.color; ctx.font = fontCss(e); for (const ln of textLayout(e)) ctx.fillText(ln.text, ln.x, ln.y); break;
+      case 'textedit': ctx.fillStyle = e.bg || '#fff'; ctx.fillRect(e.rect[0] - 0.6, e.rect[1] - 0.3, e.rect[2] - e.rect[0] + 1.2, e.rect[3] - e.rect[1] + 0.6);
+        ctx.fillStyle = e.color; ctx.font = fontCss(e); ctx.fillText(e.text || '', e.origin[0], e.origin[1]); break;
+      case 'image': { const im = imageFor(e.data, onImage); if (im) ctx.drawImage(im, r[0], r[1], r[2] - r[0], r[3] - r[1]); break; }
+      case 'imgedit': { ctx.fillStyle = e.bg || '#fff'; const f = e.from; ctx.fillRect(f[0], f[1], f[2] - f[0], f[3] - f[1]);
+        if (e.rect && e.preview) { const im = imageFor(e.preview, onImage); if (im) ctx.drawImage(im, r[0], r[1], r[2] - r[0], r[3] - r[1]); } break; }
+      case 'whiteout': ctx.fillStyle = e.fill || '#fff'; ctx.fillRect(r[0], r[1], r[2] - r[0], r[3] - r[1]); break;
+      case 'rect': if (e.fill) { ctx.fillStyle = e.fill; ctx.fillRect(r[0], r[1], r[2] - r[0], r[3] - r[1]); } strokeOf(e.stroke, e.width); ctx.strokeRect(r[0], r[1], r[2] - r[0], r[3] - r[1]); break;
+      case 'ellipse': ctx.beginPath(); ctx.ellipse((r[0] + r[2]) / 2, (r[1] + r[3]) / 2, (r[2] - r[0]) / 2, (r[3] - r[1]) / 2, 0, 0, 7);
+        if (e.fill) { ctx.fillStyle = e.fill; ctx.fill(); } strokeOf(e.stroke, e.width); ctx.stroke(); break;
+      case 'line': case 'arrow': strokeOf(e.stroke, e.width); ctx.beginPath(); ctx.moveTo(...e.points[0]); ctx.lineTo(...e.points[1]); ctx.stroke();
+        if (e.type === 'arrow') { ctx.beginPath(); arrowHead(e).split(' ').forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](...p.split(',').map(Number))); ctx.stroke(); } break;
+      case 'ink': strokeOf(e.stroke, e.width); for (const path of e.paths) { ctx.beginPath(); path.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](...p)); ctx.stroke(); } break;
+      case 'highlight': ctx.fillStyle = e.color; ctx.globalCompositeOperation = 'multiply'; for (const q of e.rects) ctx.fillRect(q[0], q[1], q[2] - q[0], q[3] - q[1]); ctx.globalCompositeOperation = 'source-over'; break;
+      case 'underline': case 'strike': for (const q of e.rects) { const y = e.type === 'underline' ? q[3] - (q[3] - q[1]) * 0.07 : (q[1] + q[3]) / 2; strokeOf(e.color, Math.max(0.8, (q[3] - q[1]) * 0.07)); ctx.beginPath(); ctx.moveTo(q[0], y); ctx.lineTo(q[2], y); ctx.stroke(); } break;
+      case 'note': ctx.fillStyle = e.color || '#ffc400'; ctx.fillRect(e.rect[0] + 1, e.rect[1] + 1, 18, 14); break;
+    }
+  }
+  ctx.restore();
+}
+
+// ====================================================================== образцы и файлы изображений
+async function loadImageFile(path) {
+  const blob = await (await fetch(window.host.docUrl(path))).blob();
+  return createImageBitmap(blob);
+}
+function bitmapToData(bmp, maxSide = 2400) {
+  const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  const ctx = c.getContext('2d'); ctx.drawImage(bmp, 0, 0, c.width, c.height);
+  const px = ctx.getImageData(0, 0, c.width, c.height).data;
+  let alpha = false; for (let i = 3; i < px.length; i += 4 * 97) if (px[i] < 250) { alpha = true; break; }
+  return { data: alpha ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.92), w: c.width, h: c.height };
+}
+/** Белый фон скана подписи/печати → прозрачный, обрезка по содержимому. */
+function cleanSignature(canvas, threshold = 215) {
+  const ctx = canvas.getContext('2d');
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height), d = img.data;
+  let x0 = canvas.width, y0 = canvas.height, x1 = -1, y1 = -1;
+  for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+    const i = (y * canvas.width + x) * 4;
+    const l = Math.max(d[i], d[i + 1], d[i + 2]) * 0.5 + Math.min(d[i], d[i + 1], d[i + 2]) * 0.5;
+    const sat = Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]);
+    let a = d[i + 3];
+    if (sat < 60) a = Math.round(a * Math.max(0, Math.min(1, (threshold + 25 - l) / 50)));   // светлое и серое — прозрачно
+    d[i + 3] = a;
+    if (a > 24) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  }
+  if (x1 < 0) return null;
+  ctx.putImageData(img, 0, 0);
+  const pad = 4, out = document.createElement('canvas');
+  out.width = x1 - x0 + 1 + 2 * pad; out.height = y1 - y0 + 1 + 2 * pad;
+  out.getContext('2d').drawImage(canvas, x0 - pad, y0 - pad, out.width, out.height, 0, 0, out.width, out.height);
+  return { data: out.toDataURL('image/png'), w: out.width, h: out.height };
+}
+
+// ====================================================================== редактор
+export class Editor {
+  constructor(app) {
+    this.app = app;
+    this.tool = 'select';
+    this.sel = null;                 // {uid, id} — выделенная правка
+    this.hoverObj = null;
+    this.objects = new Map();        // src|index → данные page_objects
+    try { this.defaults = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('edit-defaults') || '{}') }; } catch { this.defaults = { ...DEFAULTS }; }
+    this.fonts = FONTS;
+    this.buildPalette();
+    this.buildProps();
+    onMetrics(() => {                                   // точные ширины знаков пришли — перерисовать текст
+      this.app.viewer.refreshOverlays();
+      for (const c of this.app.thumbs.cells.values()) c._key = null;
+      this.app.thumbs.render();
+    });
+    ensureMetrics(this.defaults.text);
+    const v = app.viewer.el;
+    v.addEventListener('pointerdown', e => this.onDown(e));
+    v.addEventListener('pointermove', e => this.onMove(e));
+    v.addEventListener('pointerup', e => this.onUp(e));
+    v.addEventListener('dblclick', e => this.onDbl(e));
+    window.host.core('fonts_available', { families: [...FONTS, ...SCRIPT_FONTS] }).then(r => {
+      this.fonts = FONTS.filter(f => r[f]); this.scriptFonts = SCRIPT_FONTS.filter(f => r[f]);
+    }).catch(() => { this.scriptFonts = SCRIPT_FONTS; });
+  }
+  get doc() { return this.app.active; }
+  saveDefaults() { try { localStorage.setItem('edit-defaults', JSON.stringify(this.defaults)); } catch {} }
+
+  // ------------------------------------------------------------ палитра инструментов
+  buildPalette() {
+    this.palette = h('div', { class: 'palette', role: 'toolbar', 'aria-label': 'Инструменты правки' });
+    for (const t of TOOLS) {
+      if (!t) { this.palette.append(h('span', { class: 'psep' })); continue; }
+      const [key, ic, tip, hot] = t;
+      this.palette.append(h('button', { class: 'ptool', 'data-tool': key, title: `${tip} (${hot})`, html: icon(ic, 19), onclick: () => this.setTool(key) }));
+    }
+    $('#center').append(this.palette);
+    this.syncPalette();
+  }
+  syncPalette() {
+    for (const b of this.palette.querySelectorAll('.ptool')) b.classList.toggle('on', b.dataset.tool === this.tool);
+    document.body.dataset.tool = this.tool;
+  }
+  async setTool(t) {
+    this.finishText();
+    if (t === 'image') return this.insertImage();
+    if (t === 'signature') return this.signatureDialog();
+    this.tool = t;
+    if (t !== 'select') this.select(null);
+    this.syncPalette();
+    this.syncProps();
+    if (['edittext', 'highlight', 'underline', 'strike', 'select'].includes(t)) this.loadVisibleObjects();
+    this.app.viewer.render();
+    const tip = { edittext: 'Щёлкните по строке текста, чтобы изменить её. Enter — готово, Esc — отмена.', text: 'Щёлкните на странице или растяните рамку для текста.',
+      highlight: 'Протяните по тексту, чтобы выделить его.', underline: 'Протяните по тексту.', strike: 'Протяните по тексту.', ink: 'Рисуйте мышью или пером. Esc — закончить.',
+      note: 'Щёлкните, где поставить заметку.', whiteout: 'Растяните прямоугольник поверх того, что нужно закрасить.' }[t];
+    if (tip) this.app.status(tip);
+  }
+
+  // ------------------------------------------------------------ объекты исходной страницы (текст, слова, картинки)
+  objKey(page) { return `${page.src}|${page.index}`; }
+  objectsFor(page) {
+    if (page.kind !== 'pdf') return null;
+    const k = this.objKey(page);
+    const o = this.objects.get(k);
+    if (o && !o.then) return o;
+    if (!o) {
+      const p = window.host.core('page_objects', { src: page.src, index: page.index })
+        .then(r => { this.objects.set(k, r); this.app.viewer.refreshOverlays(); return r; })
+        .catch(e => { this.objects.delete(k); console.warn('page_objects', e.message); });
+      this.objects.set(k, p);
+    }
+    return null;
+  }
+  loadVisibleObjects() { for (const n of this.app.viewer.nodes.values()) { const p = this.doc?.pages.find(x => x.uid === n.dataset.uid); if (p) this.objectsFor(p); } }
+  async objectsReady(page) { this.objectsFor(page); const o = this.objects.get(this.objKey(page)); return o?.then ? await o : o; }
+
+  // ------------------------------------------------------------ слой правок на странице просмотра
+  /** Вызывается просмотром для каждой видимой страницы. */
+  decorate(n, page, o) {
+    const k = o.w / ((page.rotate || 0) % 180 ? page.h : page.w);       // экранных пикселей на пункт
+    const objs = ['edittext', 'select', 'highlight', 'underline', 'strike'].includes(this.tool) ? this.objectsFor(page) : null;
+    const key = `${page.uid}|${page.ev || 0}|${this.pending?.uid === page.uid ? this.pending.e.id : ''}|${o.w}|${page.rotate}|${this.tool}|${this.sel?.uid === page.uid ? this.sel.id : ''}|${objs ? 1 : 0}|${this.editing?.uid === page.uid ? this.editing.id : ''}`;
+    if (n._ovKey === key) return;
+    n._ovKey = key;
+    let svg = n.querySelector('svg.ov'), html = n.querySelector('.ovh');
+    if (!svg) { svg = s('svg', { class: 'ov' }); html = h('div', { class: 'ovh' }); n.append(svg, html); }
+    const tf = rotMatrix(page);
+    const css = `matrix(${tf.a},${tf.b},${tf.c},${tf.d},${tf.e * k},${tf.f * k})`;
+    for (const el of [svg, html]) { el.style.width = `${page.w * k}px`; el.style.height = `${page.h * k}px`; el.style.transform = css; }
+    svg.setAttribute('viewBox', `0 0 ${page.w} ${page.h}`);
+    svg.replaceChildren();
+    n._k = k;
+    const hit = this.tool === 'select';
+    const edits = [...(page.edits || []), ...(this.pending?.uid === page.uid ? [this.pending.e] : [])];
+    const layer = s('g', { class: 'edits' });
+    for (const e of edits) {
+      if (this.editing && this.editing.uid === page.uid && this.editing.id === e.id) continue;   // правится в поле ввода
+      layer.append(svgEdit(e, { hit }));
+    }
+    svg.append(layer);
+    if (objs) svg.append(this.objectLayer(page, objs, edits));
+    if (this.sel?.uid === page.uid) { const e = edits.find(x => x.id === this.sel.id); if (e) svg.append(this.selectionUi(e, k)); }
+    svg.append(s('g', { class: 'draft' }));
+  }
+  objectLayer(page, objs, edits) {
+    const g = s('g', { class: 'objs' });
+    if (this.tool === 'edittext') {
+      const done = new Set(edits.filter(e => e.type === 'textedit').map(e => e.span));
+      objs.spans.forEach((sp, i) => { if (!done.has(i)) g.append(s('rect', { class: 'span-hit', 'data-span': i, x: sp.bbox[0] - 1, y: sp.bbox[1] - 0.5, width: sp.bbox[2] - sp.bbox[0] + 2, height: sp.bbox[3] - sp.bbox[1] + 1 })); });
+      for (const e of edits) if (e.type === 'textedit') g.append(s('rect', { class: 'span-hit edited', 'data-edit': e.id, x: e.rect[0] - 1, y: e.rect[1] - 0.5, width: Math.max(e.rect[2] - e.rect[0], textWidth(e.text, e)) + 2, height: e.rect[3] - e.rect[1] + 1 }));
+    } else if (this.tool === 'select') {
+      const gone = new Set(edits.filter(e => e.type === 'imgedit').map(e => e.xref));
+      for (const im of objs.images) if (!gone.has(im.xref) && (im.bbox[2] - im.bbox[0]) * (im.bbox[3] - im.bbox[1]) < page.w * page.h * 0.9)
+        g.append(s('rect', { class: 'obj-hit', 'data-xref': im.xref, x: im.bbox[0], y: im.bbox[1], width: im.bbox[2] - im.bbox[0], height: im.bbox[3] - im.bbox[1] }));
+    }
+    return g;
+  }
+  selectionUi(e, k) {
+    const g = s('g', { class: 'selui' });
+    const b = bbox(e), hs = 9 / k, sw = 1.5 / k;
+    g.append(s('rect', { x: b[0] - 2 / k, y: b[1] - 2 / k, width: b[2] - b[0] + 4 / k, height: b[3] - b[1] + 4 / k, class: 'sel-box', 'stroke-width': sw, 'stroke-dasharray': `${4 / k} ${3 / k}` }));
+    const handles = e.type === 'line' || e.type === 'arrow' ? [['p0', ...e.points[0]], ['p1', ...e.points[1]]]
+      : ['highlight', 'underline', 'strike', 'note', 'textedit'].includes(e.type) ? []
+      : e.type === 'text' ? [['w', b[0], (b[1] + b[3]) / 2], ['e', b[2], (b[1] + b[3]) / 2]]
+      : [['nw', b[0], b[1]], ['n', (b[0] + b[2]) / 2, b[1]], ['ne', b[2], b[1]], ['e', b[2], (b[1] + b[3]) / 2], ['se', b[2], b[3]], ['s', (b[0] + b[2]) / 2, b[3]], ['sw', b[0], b[3]], ['w', b[0], (b[1] + b[3]) / 2]];
+    for (const [name, x, y] of handles) g.append(s('rect', { class: `handle h-${name}`, 'data-handle': name, x: x - hs / 2, y: y - hs / 2, width: hs, height: hs, rx: 2 / k, 'stroke-width': sw }));
+    return g;
+  }
+
+  // ------------------------------------------------------------ координаты
+  hitPage(ev) {
+    const n = ev.target.closest?.('.vpage');
+    if (!n || !this.doc) return null;
+    const page = this.doc.pages.find(p => p.uid === n.dataset.uid);
+    return page ? { n, page } : null;
+  }
+  toPage(n, page, cx, cy) {
+    const r = n.getBoundingClientRect(), k = n._k || (r.width / ((page.rotate || 0) % 180 ? page.h : page.w));
+    const p = rotMatrix(page).inverse().transformPoint(new DOMPoint((cx - r.left) / k, (cy - r.top) / k));
+    return [Math.max(0, Math.min(page.w, p.x)), Math.max(0, Math.min(page.h, p.y))];
+  }
+  /** Цвет фона вокруг области — с отрисованной страницы (для маски под заменённый текст). */
+  sampleBg(n, page, rect) {
+    const c = n.querySelector('canvas');
+    if (!c || c.width < 4) return '#ffffff';
+    const sc = c.width / (((page.rotate || 0) % 180 ? page.h : page.w));
+    const m = new DOMMatrix().scale(sc).multiply(rotMatrix(page));
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    const [x0, y0, x1, y1] = rect, pts = [];
+    for (let i = 0; i <= 8; i++) { const x = x0 + (x1 - x0) * i / 8; pts.push([x, y0 - 1.2], [x, y1 + 1.2]); }
+    pts.push([x0 - 1.5, (y0 + y1) / 2], [x1 + 1.5, (y0 + y1) / 2]);
+    const votes = new Map();
+    for (const [x, y] of pts) {
+      const q = m.transformPoint(new DOMPoint(x, y));
+      if (q.x < 0 || q.y < 0 || q.x >= c.width || q.y >= c.height) continue;
+      const d = ctx.getImageData(Math.floor(q.x), Math.floor(q.y), 1, 1).data;
+      const key = '#' + [d[0], d[1], d[2]].map(v => Math.min(255, Math.round(v / 8) * 8).toString(16).padStart(2, '0')).join('');
+      votes.set(key, (votes.get(key) || 0) + 1);
+    }
+    let best = '#ffffff', nb = 0;
+    for (const [k, v] of votes) if (v > nb) { best = k; nb = v; }
+    return best === '#f8f8f8' ? '#ffffff' : best;
+  }
+  /** Фрагмент отрисованной страницы (для превью перенесённой картинки документа). */
+  cropPreview(n, page, rect) {
+    const c = n.querySelector('canvas');
+    const sc = c.width / (((page.rotate || 0) % 180 ? page.h : page.w));
+    const [x0, y0, x1, y1] = rect, k = Math.min(4, 600 / Math.max(1, x1 - x0));
+    const out = document.createElement('canvas'); out.width = Math.max(1, Math.round((x1 - x0) * k)); out.height = Math.max(1, Math.round((y1 - y0) * k));
+    const ctx = out.getContext('2d');
+    // экран → страница → фрагмент
+    const toPage = new DOMMatrix().scale(sc).multiply(rotMatrix(page)).inverse();
+    ctx.setTransform(new DOMMatrix().scale(k).translate(-x0, -y0).multiply(toPage));
+    ctx.drawImage(c, 0, 0);
+    return out.toDataURL('image/png');
+  }
+
+  // ------------------------------------------------------------ выделение и команды
+  pageOf(uid) { return this.doc?.pages.find(p => p.uid === uid); }
+  editOf(sel = this.sel) {
+    if (!sel) return null;
+    if (this.pending && this.pending.e.id === sel.id) return this.pending.e;
+    return this.pageOf(sel.uid)?.edits?.find(e => e.id === sel.id);
+  }
+  select(sel) {
+    if (this.pending && sel?.id !== this.pending.e.id) { const u = this.pending.uid; this.pending = null; const n = this.nodeOf(u); if (n) n._ovKey = null; }
+    this.sel = sel;
+    this.syncProps();
+    this.app.viewer.refreshOverlays();
+    this.app.refresh?.();
+  }
+  commit(uid, edits, label, sel) {
+    const d = this.doc;
+    d.run(new EditCmd(d, uid, edits, label));
+    if (sel !== undefined) this.sel = sel;
+    this.syncProps();
+    this.app.status(label);
+  }
+  add(uid, e, label) {
+    const p = this.pageOf(uid);
+    // рисование маркером/карандашом идёт подряд — новая правка не выделяется, чтобы не мешать следующей
+    this.commit(uid, [...(p.edits || []), e], label || `Добавлено: ${LABELS[e.type].toLowerCase()}`, STICKY.has(this.tool) && this.tool !== 'edittext' ? null : { uid, id: e.id });
+    if (!STICKY.has(this.tool)) { this.tool = 'select'; this.syncPalette(); }
+    this.app.viewer.refreshOverlays();
+  }
+  replace(uid, e, label) {
+    if (this.pending && this.pending.e.id === e.id) { this.pending = null; this.add(uid, e, label); return; }
+    const p = this.pageOf(uid);
+    this.commit(uid, p.edits.map(x => x.id === e.id ? e : x), label);
+  }
+  removeSelected() {
+    if (this.pending) { this.select(null); return true; }
+    const e = this.editOf(); if (!e) return false;
+    const p = this.pageOf(this.sel.uid);
+    this.commit(p.uid, p.edits.filter(x => x.id !== e.id), `Удалено: ${LABELS[e.type].toLowerCase()}`, null);
+    return true;
+  }
+  duplicateSelected() {
+    const e = this.editOf(); if (!e) return;
+    const c = { ...moved(e, 12, 12), id: editId() };
+    if (c.type === 'imgedit') return;
+    this.add(this.sel.uid, c, `Копия: ${LABELS[e.type].toLowerCase()}`);
+  }
+
+  // ------------------------------------------------------------ мышь
+  onDown(ev) {
+    if (ev.button !== 0) return;
+    if (ev.target.closest('.text-editor, .note-editor')) return;
+    const hp = this.hitPage(ev);
+    if (!hp) { if (this.tool === 'select' && this.sel) this.select(null); return; }
+    const { n, page } = hp;
+    const [x, y] = this.toPage(n, page, ev.clientX, ev.clientY);
+    if (this.editing) { this.finishText(); }
+    const t = this.tool;
+    const start = (kind, extra) => { this.drag = { kind, n, page, x0: x, y0: y, ...extra }; this.app.viewer.el.setPointerCapture(ev.pointerId); ev.preventDefault(); };
+    if (this.pickRect) { start('pick'); return; }
+    if (t === 'select') {
+      const hd = ev.target.closest('[data-handle]');
+      if (hd && this.sel?.uid === page.uid) return start('resize', { handle: hd.dataset.handle, orig: this.editOf() });
+      const ed = ev.target.closest('.ed[data-id]');
+      if (ed) {
+        const e = this.editOf({ uid: page.uid, id: ed.dataset.id });
+        if (!e) return;
+        if (this.sel?.id !== e.id) this.select({ uid: page.uid, id: e.id });
+        return start('move', { orig: e });
+      }
+      const ob = ev.target.closest('[data-xref]');
+      if (ob) {
+        const im = this.objects.get(this.objKey(page)).images.find(i => String(i.xref) === ob.dataset.xref);
+        const e = { id: editId(), type: 'imgedit', xref: im.xref, from: im.bbox, rect: im.bbox.slice(), bg: this.sampleBg(n, page, im.bbox), preview: this.cropPreview(n, page, im.bbox) };
+        return start('objmove', { orig: e });
+      }
+      if (this.sel) this.select(null);
+      return;
+    }
+    if (t === 'edittext') {
+      const sp = ev.target.closest('[data-span]'), ed = ev.target.closest('[data-edit]');
+      if (sp) this.editSpan(n, page, +sp.dataset.span);
+      else if (ed) this.openTextEditor(n, page, page.edits.find(e => e.id === ed.dataset.edit));
+      ev.preventDefault();
+      return;
+    }
+    if (t === 'note') {
+      const e = { id: editId(), type: 'note', rect: [x - 4, y - 18, x + 16, y + 2], text: '', ...this.defaults.note };
+      this.add(page.uid, e);
+      setTimeout(() => this.noteEditor(page.uid, e.id), 30);
+      ev.preventDefault();
+      return;
+    }
+    if (['highlight', 'underline', 'strike'].includes(t)) {
+      const objs = this.objects.get(this.objKey(page));
+      const words = objs && !objs.then ? objs.words : [];
+      return start('markup', { words, w0: this.wordAt(words, x, y) });
+    }
+    if (t === 'ink') return start('ink', { path: [[x, y]] });
+    if (['text', 'rect', 'ellipse', 'line', 'arrow', 'whiteout'].includes(t)) return start('shape');
+  }
+  onMove(ev) {
+    const d = this.drag;
+    if (!d) return;
+    const [x, y] = this.toPage(d.n, d.page, ev.clientX, ev.clientY);
+    const draft = d.n.querySelector('svg.ov g.draft');
+    const k = d.n._k;
+    d.moved = d.moved || Math.hypot(x - d.x0, y - d.y0) * k > 3;
+    if (d.kind === 'move' || d.kind === 'objmove') {
+      if (!d.moved) return;
+      let dx = x - d.x0, dy = y - d.y0;
+      if (ev.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+      d.cur = moved(d.orig, dx, dy);
+      if (d.kind === 'move') { const g = d.n.querySelector(`.ed[data-id="${d.orig.id}"]`); if (g) g.setAttribute('transform', `translate(${dx},${dy})`); d.n.querySelector('.selui')?.setAttribute('transform', `translate(${dx},${dy})`); }
+      else draft.replaceChildren(svgEdit(d.cur));
+      return;
+    }
+    if (d.kind === 'resize') {
+      d.cur = resized(d.orig, d.handle, x, y, ev.shiftKey || d.orig.type === 'image' || d.orig.type === 'imgedit');
+      if (d.cur.type === 'text') d.cur.rect[3] = d.cur.rect[1] + textHeight(d.cur);
+      const g = d.n.querySelector(`.ed[data-id="${d.orig.id}"]`);
+      g?.replaceWith(svgEdit(d.cur));
+      d.n.querySelector('.selui')?.replaceWith(this.selectionUi(d.cur, k));
+      return;
+    }
+    if (d.kind === 'ink') {
+      const last = d.path[d.path.length - 1];
+      if (Math.hypot(x - last[0], y - last[1]) * k < 1.5) return;
+      d.path.push([x, y]);
+      draft.replaceChildren(svgEdit({ type: 'ink', paths: [d.path], ...this.defaults.ink }));
+      return;
+    }
+    if (d.kind === 'markup') {
+      d.rects = d.words.length && d.w0 >= 0 ? this.wordRange(d.words, d.w0, this.wordAt(d.words, x, y, true)) : [norm([d.x0, d.y0, x, y])];
+      draft.replaceChildren(svgEdit({ type: this.tool, rects: d.rects, ...this.defaults[this.tool] }));
+      return;
+    }
+    if (d.kind === 'shape' || d.kind === 'pick') {
+      let r = norm([d.x0, d.y0, x, y]);
+      if (ev.shiftKey && ['rect', 'ellipse'].includes(this.tool)) { const m = Math.max(r[2] - r[0], r[3] - r[1]); r = [d.x0, d.y0, d.x0 + Math.sign(x - d.x0 || 1) * m, d.y0 + Math.sign(y - d.y0 || 1) * m]; r = norm(r); }
+      d.rect = r; d.x1 = x; d.y1 = y;
+      const t = d.kind === 'pick' ? 'rect' : this.tool;
+      const e = t === 'line' || t === 'arrow' ? { type: t, points: [[d.x0, d.y0], [x, y]], ...this.defaults[t] }
+        : t === 'text' ? { type: 'rect', rect: r, stroke: '#2f6bff', width: 1 / k, fill: null }
+        : d.kind === 'pick' ? { type: 'rect', rect: r, stroke: '#2f6bff', width: 1.5 / k, fill: '#2f6bff22' } : { type: t, rect: r, ...this.defaults[t] };
+      draft.replaceChildren(svgEdit(e));
+    }
+  }
+  onUp(ev) {
+    const d = this.drag;
+    if (!d) return;
+    this.drag = null;
+    try { this.app.viewer.el.releasePointerCapture(ev.pointerId); } catch {}
+    d.n.querySelector('svg.ov g.draft')?.replaceChildren();
+    const page = this.pageOf(d.page.uid);
+    if (d.kind === 'move') { if (d.moved && d.cur) this.replace(page.uid, d.cur, `Перемещение: ${LABELS[d.cur.type].toLowerCase()}`); else this.app.viewer.refreshOverlays(); return; }
+    if (d.kind === 'resize') { if (d.cur) this.replace(page.uid, d.cur, `Размер: ${LABELS[d.cur.type].toLowerCase()}`); return; }
+    if (d.kind === 'objmove') {
+      if (d.moved && d.cur) { this.tool = 'select'; this.add(page.uid, d.cur, 'Перемещение изображения документа'); }
+      else { this.pending = { uid: page.uid, e: d.orig }; this.select({ uid: page.uid, id: d.orig.id }); }   // щелчок — только выделить (в историю не пишется)
+      return;
+    }
+    if (d.kind === 'ink') { if (d.path.length > 1) this.add(page.uid, { id: editId(), type: 'ink', paths: [d.path], ...this.defaults.ink }); return; }
+    if (d.kind === 'markup') {
+      if (d.rects?.length) this.add(page.uid, { id: editId(), type: this.tool, rects: d.rects, ...this.defaults[this.tool] });
+      return;
+    }
+    if (d.kind === 'pick') { const r = d.rect && (d.rect[2] - d.rect[0] > 20) ? d.rect : null; const f = this.pickRect; this.pickRect = null; this.app.viewer.el.classList.remove('picking'); f({ uid: page.uid, rect: r }); return; }
+    if (d.kind === 'shape') {
+      const t = this.tool, small = !d.moved;
+      const x = d.x0, y = d.y0;
+      let e;
+      if (t === 'text') {
+        const df = this.defaults.text;
+        const rect = small ? [x, y - df.size * 0.9, Math.min(page.w - 10, x + 220), y] : d.rect;
+        e = { id: editId(), type: 'text', text: '', ...df, rect };
+        e.rect[3] = e.rect[1] + textHeight(e);
+        this.add(page.uid, e, 'Добавлен текст');
+        setTimeout(() => { const n = this.nodeOf(page.uid); if (n) this.openTextEditor(n, this.pageOf(page.uid), this.editOf({ uid: page.uid, id: e.id })); }, 20);
+        return;
+      }
+      if (t === 'line' || t === 'arrow') e = { id: editId(), type: t, points: small ? [[x, y], [x + 120, y]] : [[d.x0, d.y0], [d.x1, d.y1]], ...this.defaults[t] };
+      else e = { id: editId(), type: t, rect: small ? [x, y, x + 120, y + 70] : d.rect, ...this.defaults[t] };
+      this.add(page.uid, e);
+    }
+  }
+  onDbl(ev) {
+    const hp = this.hitPage(ev);
+    if (!hp || this.tool !== 'select') return;
+    const ed = ev.target.closest('.ed[data-id]');
+    if (!ed) return;
+    const e = hp.page.edits.find(z => z.id === ed.dataset.id);
+    if (e?.type === 'text' || e?.type === 'textedit') this.openTextEditor(hp.n, hp.page, e);
+    if (e?.type === 'note') this.noteEditor(hp.page.uid, e.id);
+  }
+  nodeOf(uid) { return this.app.viewer.nodes.get(uid); }
+
+  // ------------------------------------------------------------ слова для разметки текста
+  wordAt(words, x, y, nearest = false) {
+    let best = -1, bd = Infinity;
+    words.forEach((w, i) => {
+      const dx = x < w[0] ? w[0] - x : x > w[2] ? x - w[2] : 0, dy = y < w[1] ? w[1] - y : y > w[3] ? y - w[3] : 0;
+      const dd = dx + dy * 3;
+      if (dd < bd) { bd = dd; best = i; }
+    });
+    return nearest || bd < 6 ? best : -1;
+  }
+  wordRange(words, a, b) {
+    if (b < 0) b = a;
+    const [i, j] = a < b ? [a, b] : [b, a];
+    const lines = new Map();
+    for (let k = i; k <= j; k++) {
+      const w = words[k], key = w[5];
+      const r = lines.get(key);
+      lines.set(key, r ? [Math.min(r[0], w[0]), Math.min(r[1], w[1]), Math.max(r[2], w[2]), Math.max(r[3], w[3])] : w.slice(0, 4));
+    }
+    return [...lines.values()];
+  }
+
+  // ------------------------------------------------------------ правка текста
+  async editSpan(n, page, i) {
+    const objs = await this.objectsReady(page);
+    const sp = objs.spans[i];
+    const e = { id: editId(), type: 'textedit', span: i, rect: sp.bbox, origin: sp.origin, text: sp.text, orig: sp.text,
+      font: sp.font, size: sp.size, orig_size: sp.size, color: sp.color, bold: sp.bold, italic: sp.italic, bg: this.sampleBg(n, page, sp.bbox) };
+    if (!sp.exact) toast(`Шрифт «${sp.pdf_font}» не установлен — будет использован ${sp.font} с близкими метриками.`, 'warn', 5000);
+    this.openTextEditor(n, page, e, true);
+  }
+  openTextEditor(n, page, e, isNew = false) {
+    this.finishText();
+    const k = n._k;
+    const html = n.querySelector('.ovh');
+    const size = e.size || 12;
+    measureCtx.font = fontCss(e, 100);
+    const m = measureCtx.measureText('Hgjy');
+    const asc = m.fontBoundingBoxAscent / 100, desc = m.fontBoundingBoxDescent / 100;
+    const base = (LINE_K - asc - desc) / 2 + asc;                 // положение базовой линии в строке CSS (в кеглях)
+    const box = h('div', { class: `text-editor ${e.type}`, contenteditable: 'plaintext-only', spellcheck: 'false' });
+    box.textContent = e.text || '';
+    const st = box.style;
+    st.font = fontCss(e, size * k); st.lineHeight = String(LINE_K); st.color = e.color || '#000'; st.fontKerning = 'none';
+    if (e.type === 'textedit') {
+      st.left = `${e.origin[0] * k}px`; st.top = `${(e.origin[1] - base * size) * k}px`;
+      st.minWidth = `${(e.rect[2] - e.rect[0]) * k}px`; st.whiteSpace = 'pre'; st.background = e.bg || '#fff';
+    } else {
+      st.left = `${e.rect[0] * k}px`; st.top = `${(e.rect[1] + (ASC_K - base) * size) * k}px`;
+      st.width = `${(e.rect[2] - e.rect[0]) * k}px`; st.textAlign = ['left', 'center', 'right'][e.align || 0];
+    }
+    html.append(box);
+    this.editing = { uid: page.uid, id: e.id, el: box, e, isNew };
+    n._ovKey = null; this.app.viewer.refreshOverlays();
+    box.focus();
+    const sel = window.getSelection(); sel.selectAllChildren(box); if (e.type === 'text' && !e.text) sel.collapseToEnd();
+    box.addEventListener('keydown', ev => {
+      ev.stopPropagation();
+      if (ev.key === 'Escape') { ev.preventDefault(); this.finishText(true); }
+      if (ev.key === 'Enter' && (e.type === 'textedit' || ev.ctrlKey)) { ev.preventDefault(); this.finishText(); }
+    });
+    box.addEventListener('blur', () => setTimeout(() => { if (this.editing?.el === box) this.finishText(); }, 0));
+  }
+  finishText(cancel = false) {
+    const ed = this.editing;
+    if (!ed) return;
+    this.editing = null;
+    const text = ed.el.innerText.replace(/\n$/, '').replace(/ /g, ' ');
+    ed.el.remove();
+    const page = this.pageOf(ed.uid);
+    const exists = page?.edits?.some(x => x.id === ed.id);
+    if (cancel || !page) {
+      if (exists && ed.e.type === 'text' && !ed.e.text) this.commit(ed.uid, page.edits.filter(x => x.id !== ed.id), 'Пустой текст удалён', null);
+      this.app.viewer.refreshOverlays();
+      return;
+    }
+    if (ed.e.type === 'textedit') {
+      if (text === ed.e.text && !(!exists && text !== ed.e.orig)) { if (!exists) { this.app.viewer.refreshOverlays(); return; } }
+      const e = { ...ed.e, text };
+      if (exists) this.replace(ed.uid, e, 'Правка текста');
+      else { if (text === ed.e.orig) { this.app.viewer.refreshOverlays(); return; } this.commit(ed.uid, [...(page.edits || []), e], 'Правка текста', { uid: ed.uid, id: e.id }); }
+    } else {
+      if (!text.trim()) { if (exists) this.commit(ed.uid, page.edits.filter(x => x.id !== ed.id), 'Пустой текст удалён', null); return; }
+      if (text === ed.e.text) { this.app.viewer.refreshOverlays(); return; }
+      const e = { ...ed.e, text };
+      e.rect = [...e.rect]; e.rect[3] = e.rect[1] + textHeight(e);
+      this.replace(ed.uid, e, 'Текст изменён');
+    }
+    this.app.viewer.refreshOverlays();
+  }
+  async noteEditor(uid, id) {
+    const e = this.editOf({ uid, id }); if (!e) return;
+    const ta = h('textarea', { rows: 5, placeholder: 'Текст заметки' }); ta.value = e.text || '';
+    const r = await dialog({ title: 'Заметка', body: field('Текст', ta), ok: 'Сохранить', onOk: () => ({ text: ta.value }) });
+    if (r && r.text !== e.text) this.replace(uid, { ...e, text: r.text }, 'Текст заметки');
+  }
+
+  // ------------------------------------------------------------ изображения и подписи
+  currentTarget() {
+    const v = this.app.viewer, uid = v.currentUid;
+    const page = this.pageOf(uid);
+    return page ? { page, uid } : null;
+  }
+  placeImage(data, w, h_, label, extra = {}) {
+    const t = this.currentTarget(); if (!t) return;
+    const { page } = t;
+    const maxW = page.w * (extra.sig ? 0.32 : 0.5), maxH = page.h * 0.4;
+    const k = Math.min(maxW / w, maxH / h_, extra.sig ? 10 : 1.5);
+    const W = w * k, H = h_ * k;
+    const x = (page.w - W) / 2, y = extra.sig ? page.h * 0.72 - H / 2 : (page.h - H) / 2;
+    this.tool = 'select'; this.syncPalette();
+    this.add(page.uid, { id: editId(), type: 'image', rect: [x, y, x + W, y + H], data, opacity: 1, ...extra }, label);
+    this.app.status('Перетащите изображение на место; углы рамки меняют размер с сохранением пропорций.');
+  }
+  async insertImage() {
+    const paths = await window.host.openDialog({ title: 'Вставить изображение', filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'webp', 'tif', 'tiff'] }] });
+    if (!paths.length) return;
+    try {
+      const bmp = await loadImageFile(paths[0]);
+      const r = bitmapToData(bmp);
+      this.placeImage(r.data, r.w, r.h, 'Вставлено изображение');
+    } catch (e) { toast(`Не удалось загрузить изображение: ${e.message}`, 'error'); }
+  }
+  savedSignatures() { try { return JSON.parse(localStorage.getItem('signatures') || '[]'); } catch { return []; } }
+  storeSignature(sig) {
+    const list = [sig, ...this.savedSignatures().filter(x => x.data !== sig.data)].slice(0, 6);
+    try { localStorage.setItem('signatures', JSON.stringify(list)); } catch {}
+  }
+  async signatureDialog() {
+    const saved = this.savedSignatures();
+    const tabs = h('div', { class: 'seg' });
+    const pane = h('div', { class: 'sig-pane' });
+    let mode = saved.length ? 'saved' : 'draw', result = null, color = '#1a2a6c';
+    // рисование
+    const pad = h('canvas', { class: 'sig-pad', width: 1040, height: 360 });
+    const pctx = pad.getContext('2d');
+    let drawing = false, last = null, strokes = 0;
+    const pos = ev => { const r = pad.getBoundingClientRect(); return [(ev.clientX - r.left) * pad.width / r.width, (ev.clientY - r.top) * pad.height / r.height, ev.pressure || 0.5]; };
+    pad.addEventListener('pointerdown', ev => { drawing = true; last = pos(ev); pad.setPointerCapture(ev.pointerId); strokes++; });
+    pad.addEventListener('pointermove', ev => {
+      if (!drawing) return;
+      const p = pos(ev);
+      pctx.strokeStyle = color; pctx.lineCap = 'round'; pctx.lineJoin = 'round';
+      pctx.lineWidth = 3 + 4 * (ev.pointerType === 'pen' ? p[2] : 0.5);
+      pctx.beginPath(); pctx.moveTo(last[0], last[1]); pctx.quadraticCurveTo(last[0], last[1], (last[0] + p[0]) / 2, (last[1] + p[1]) / 2); pctx.lineTo(p[0], p[1]); pctx.stroke();
+      last = p;
+    });
+    pad.addEventListener('pointerup', () => { drawing = false; });
+    const clear = () => { pctx.clearRect(0, 0, pad.width, pad.height); strokes = 0; };
+    const colorRow = h('div', { class: 'row swatches' }, ...['#1a2a6c', '#141a23', '#0b5bd3'].map(c => h('button', { class: 'swatch', style: `background:${c}`, title: c, onclick: () => { color = c; } })),
+      h('span', { class: 'grow' }), h('button', { class: 'btn', onclick: clear }, 'Очистить'));
+    // ввод с клавиатуры
+    const nameInp = h('input', { type: 'text', placeholder: 'Ваше имя', value: localStorage.getItem('sig-name') || '' });
+    const fontSel = h('select', {}, ...(this.scriptFonts?.length ? this.scriptFonts : ['Segoe Script']).map(f => h('option', { value: f }, f)));
+    const typePrev = h('div', { class: 'sig-type-prev' });
+    const syncType = () => { typePrev.textContent = nameInp.value || 'Подпись'; typePrev.style.fontFamily = `"${fontSel.value}"`; };
+    nameInp.oninput = syncType; fontSel.onchange = syncType; syncType();
+    // изображение
+    let imgResult = null;
+    const imgPrev = h('div', { class: 'sig-img-prev muted' }, 'Скан подписи или печати: белый фон станет прозрачным');
+    const pickImg = h('button', { class: 'btn', onclick: async () => {
+      const p = await window.host.openDialog({ title: 'Скан подписи или печати', filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'tif', 'tiff', 'webp'] }] });
+      if (!p.length) return;
+      const bmp = await loadImageFile(p[0]);
+      const c = document.createElement('canvas'); const kk = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+      c.width = Math.round(bmp.width * kk); c.height = Math.round(bmp.height * kk); c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      imgResult = cleanSignature(c);
+      imgPrev.replaceChildren(imgResult ? h('img', { src: imgResult.data }) : 'Изображение пустое');
+    } }, 'Выбрать файл…');
+    const savedList = h('div', { class: 'sig-saved' }, ...saved.map((sg, i) => h('button', { class: 'sig-card', onclick: ev => { pane.querySelectorAll('.sig-card').forEach(b => b.classList.remove('on')); ev.currentTarget.classList.add('on'); result = sg; } },
+      h('img', { src: sg.data }), h('span', { class: 'icon-btn', title: 'Удалить образец', html: icon('x', 12), onclick: ev2 => { ev2.stopPropagation(); const l = this.savedSignatures().filter((_, j) => j !== i); localStorage.setItem('signatures', JSON.stringify(l)); ev2.currentTarget.parentElement.remove(); } }))));
+    const views = { saved: savedList, draw: h('div', {}, pad, colorRow), type: h('div', {}, h('div', { class: 'row' }, nameInp, fontSel), typePrev), image: h('div', {}, pickImg, imgPrev) };
+    const names = [['saved', 'Сохранённые'], ['draw', 'Нарисовать'], ['type', 'Напечатать'], ['image', 'Из файла']].filter(([k]) => k !== 'saved' || saved.length);
+    const show = m => { mode = m; tabs.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.m === m)); pane.replaceChildren(views[m]); };
+    for (const [k, t] of names) tabs.append(h('button', { 'data-m': k, onclick: () => show(k) }, t));
+    show(mode);
+    const keep = h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true }), 'Запомнить для следующих документов');
+    const r = await dialog({ title: 'Подпись', wide: true, ok: 'Поставить', body: h('div', {}, tabs, pane, keep), onOk: () => {
+      if (mode === 'saved') return result || (toast('Выберите подпись.', 'warn'), false);
+      if (mode === 'draw') { if (!strokes) return toast('Нарисуйте подпись.', 'warn'), false; const c = document.createElement('canvas'); c.width = pad.width; c.height = pad.height; c.getContext('2d').drawImage(pad, 0, 0); return cleanSignature(c, 250) || false; }
+      if (mode === 'type') {
+        if (!nameInp.value.trim()) return toast('Введите имя.', 'warn'), false;
+        localStorage.setItem('sig-name', nameInp.value.trim());
+        const c = document.createElement('canvas'); c.width = 1400; c.height = 360;
+        const x = c.getContext('2d'); x.fillStyle = color; x.font = `140px "${fontSel.value}"`; x.textBaseline = 'middle'; x.fillText(nameInp.value.trim(), 30, 180, 1340);
+        return cleanSignature(c, 250) || false;
+      }
+      return imgResult || (toast('Выберите файл.', 'warn'), false);
+    } });
+    if (!r) return;
+    if (mode !== 'saved' && keep.querySelector('input').checked) this.storeSignature({ data: r.data, w: r.w, h: r.h });
+    this.placeImage(r.data, r.w, r.h, 'Подпись поставлена', { sig: true });
+  }
+
+  /** Выбор рамки на странице (для видимой цифровой подписи). */
+  pickArea(message) {
+    this.finishText(); this.select(null);
+    this.app.status(message);
+    this.app.viewer.el.classList.add('picking');
+    toast(message, 'info', 6000);
+    return new Promise(res => { this.pickRect = res; });
+  }
+  cancelPick() { if (this.pickRect) { const f = this.pickRect; this.pickRect = null; this.app.viewer.el.classList.remove('picking'); f(null); return true; } return false; }
+
+  // ------------------------------------------------------------ панель свойств
+  buildProps() {
+    this.props = h('div', { class: 'props', role: 'region', 'aria-label': 'Свойства' });
+    $('#center').append(this.props);
+    this.syncProps();
+  }
+  propsContext() {
+    const e = this.editOf();
+    if (e) return { type: e.type, v: e, edit: e };
+    if (PROPS[this.tool] && this.tool !== 'select') return { type: this.tool, v: this.defaults[this.tool] };
+    return null;
+  }
+  syncProps() {
+    const c = this.propsContext();
+    this.props.classList.toggle('show', !!c);
+    if (!c) { this.props.replaceChildren(); return; }
+    const { type, v, edit } = c;
+    const set = (patch, live = false) => {
+      if (edit) {
+        const cur = this.editOf(); if (!cur) return;
+        let next = { ...cur, ...patch };
+        if (next.type === 'text') { next.rect = [...next.rect]; next.rect[3] = next.rect[1] + textHeight(next); }
+        if (live) { const n = this.nodeOf(this.sel.uid); n?.querySelector(`.ed[data-id="${cur.id}"]`)?.replaceWith(svgEdit(next)); return; }
+        this.replace(this.sel.uid, next, `Свойства: ${LABELS[type].toLowerCase()}`);
+      }
+      if (!live && type !== 'textedit') { this.defaults[type] = { ...this.defaults[type], ...patch }; this.saveDefaults(); }
+      if (!live) this.syncProps();
+    };
+    const swatches = (key, allowNone) => h('div', { class: 'swatches' },
+      ...(allowNone ? [h('button', { class: `swatch none ${!v[key] ? 'on' : ''}`, title: 'Без заливки', html: icon('no-fill', 16), onclick: () => set({ [key]: null }) })] : []),
+      ...COLORS.map(col => h('button', { class: `swatch ${String(v[key]).toLowerCase() === col ? 'on' : ''}`, style: `background:${col}`, title: col, onclick: () => set({ [key]: col }) })),
+      h('label', { class: 'swatch custom', title: 'Другой цвет' }, h('input', { type: 'color', value: v[key] || '#000000', onchange: ev => set({ [key]: ev.target.value }) })));
+    const range = (key, min, max, step, fmt, mul = 1) => {
+      const out = h('span', { class: 'rv' }, fmt(v[key] ?? 1));
+      const inp = h('input', { type: 'range', min, max, step, value: (v[key] ?? 1) * mul });
+      inp.oninput = () => { out.textContent = fmt(+inp.value / mul); set({ [key]: +inp.value / mul }, true); };
+      inp.onchange = () => set({ [key]: +inp.value / mul });
+      return h('div', { class: 'range' }, inp, out);
+    };
+    const rows = [h('div', { class: 'props-head' }, h('b', {}, LABELS[type] || type), edit ? h('div', { class: 'row tight' },
+      ['textedit', 'imgedit'].includes(type) ? null : h('button', { class: 'icon-btn', title: 'Дублировать (Ctrl+D)', html: icon('copy', 16), onclick: () => this.duplicateSelected() }),
+      h('button', { class: 'icon-btn', title: type === 'textedit' ? 'Вернуть исходный текст' : type === 'imgedit' ? 'Вернуть изображение на место' : 'Удалить (Delete)', html: icon(type === 'textedit' || type === 'imgedit' ? 'undo' : 'trash', 16), onclick: () => this.removeSelected() })) : null)];
+    const names = { color: type === 'note' ? 'Цвет' : ['highlight'].includes(type) ? 'Цвет маркера' : 'Цвет', stroke: 'Контур', fill: type === 'whiteout' ? 'Цвет замазки' : 'Заливка' };
+    for (const p of PROPS[type] || []) {
+      if (p === 'color' || p === 'stroke') rows.push(field(names[p], swatches(p)));
+      else if (p === 'fill') rows.push(field(names.fill, swatches('fill', type !== 'whiteout')));
+      else if (p === 'width') rows.push(field('Толщина линии', range('width', 0.5, 12, 0.5, x => `${String(x).replace('.', ',')} пт`)));
+      else if (p === 'opacity') rows.push(field('Непрозрачность', range('opacity', 10, 100, 5, x => `${Math.round(x * 100)} %`, 100)));
+      else if (p === 'font') {
+        const fonts = this.fonts.includes(v.font) ? this.fonts : [v.font, ...this.fonts];
+        rows.push(field('Шрифт', h('select', { onchange: ev => set({ font: ev.target.value }) }, ...fonts.map(f => h('option', { value: f, selected: f === v.font, style: `font-family:"${f}"` }, f)))));
+      } else if (p === 'size') rows.push(field('Кегль, пт', h('input', { type: 'number', min: 4, max: 200, step: 0.5, value: v.size, onchange: ev => set({ size: Math.max(4, Math.min(200, +ev.target.value || 12)) }) })));
+      else if (p === 'style') rows.push(h('div', { class: 'row tight' },
+        h('button', { class: `tbtn ${v.bold ? 'on' : ''}`, title: 'Полужирный', html: icon('bold', 16), onclick: () => set({ bold: !v.bold }) }),
+        h('button', { class: `tbtn ${v.italic ? 'on' : ''}`, title: 'Курсив', html: icon('italic', 16), onclick: () => set({ italic: !v.italic }) }),
+        ...(PROPS[type].includes('align') ? [h('span', { class: 'psep v' }), ...['align-left', 'align-center', 'align-right'].map((ic, i) => h('button', { class: `tbtn ${(v.align || 0) === i ? 'on' : ''}`, title: ['По левому краю', 'По центру', 'По правому краю'][i], html: icon(ic, 16), onclick: () => set({ align: i }) }))] : [])));
+    }
+    if (type === 'textedit' && edit) rows.push(h('p', { class: 'hint' }, `Было: «${edit.orig}»`));
+    if (type === 'imgedit') rows.push(h('p', { class: 'hint' }, 'Изображение из документа: перетащите или растяните; кнопка выше вернёт его на место. Delete — удалить из документа.'));
+    this.props.replaceChildren(...rows);
+  }
+
+  /** Удаление выделенной картинки документа: правка imgedit без нового места. */
+  deleteSelectedOrObject() {
+    const e = this.editOf();
+    if (!e) return false;
+    if (this.pending && e === this.pending.e) { this.pending = null; this.add(this.sel.uid, { ...e, rect: null }, 'Удалено изображение документа'); return true; }
+    if (e.type === 'imgedit' && e.rect) { this.replace(this.sel.uid, { ...e, rect: null }, 'Удалено изображение документа'); return true; }
+    return this.removeSelected();
+  }
+
+  // ------------------------------------------------------------ клавиатура (раньше общих сочетаний)
+  onKey(e) {
+    if (e.target.closest('input, textarea, select, .modal-back, [contenteditable]')) return false;
+    const k = e.key, ctrl = e.ctrlKey || e.metaKey;
+    if (k === 'Escape') { if (this.cancelPick()) return true; if (this.sel) { this.select(null); return true; } if (this.tool !== 'select') { this.setTool('select'); return true; } return false; }
+    if (this.sel) {
+      if (k === 'Delete' || k === 'Backspace') { this.deleteSelectedOrObject(); return true; }
+      if (ctrl && k.toLowerCase() === 'd') { this.duplicateSelected(); return true; }
+      if (ctrl && k.toLowerCase() === 'c') { this.clip = { ...this.editOf() }; this.app.status('Скопировано'); return true; }
+      if (k.startsWith('Arrow') && !ctrl) {
+        const st = e.shiftKey ? 10 : 1, dx = k === 'ArrowLeft' ? -st : k === 'ArrowRight' ? st : 0, dy = k === 'ArrowUp' ? -st : k === 'ArrowDown' ? st : 0;
+        const cur = this.editOf();
+        if (cur && !['textedit', 'highlight', 'underline', 'strike'].includes(cur.type)) this.replace(this.sel.uid, moved(cur, dx, dy), 'Сдвиг');
+        return true;
+      }
+      if (k === 'Enter' || k === 'F2') { const cur = this.editOf(), n = this.nodeOf(this.sel.uid); if (n && (cur?.type === 'text' || cur?.type === 'textedit')) { this.openTextEditor(n, this.pageOf(this.sel.uid), cur); return true; } }
+    }
+    if (ctrl && k.toLowerCase() === 'v' && this.clip && this.clip.type !== 'imgedit') {
+      const t = this.currentTarget(); if (!t) return false;
+      this.add(t.uid, { ...moved(this.clip, 10, 10), id: editId() }, 'Вставлено');
+      this.clip = moved(this.clip, 10, 10);
+      return true;
+    }
+    if (!ctrl && !e.altKey && k.length === 1 && this.doc) {
+      const t = TOOLS.find(x => x && x[3] === k.toUpperCase() || x && x[3] === { 'М': 'V', 'У': 'E', 'Е': 'T', 'Ш': 'I', 'П': 'G', 'Р': 'H', 'Г': 'U', 'Л': 'K', 'Т': 'N', 'К': 'R', 'Щ': 'O', 'Д': 'L', 'Ф': 'A', 'З': 'P', 'Ц': 'W' }[k.toUpperCase()]);
+      if (t) { this.setTool(t[0]); return true; }
+    }
+    return false;
+  }
+}

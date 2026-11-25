@@ -120,6 +120,7 @@ export class Viewer {
       n.style.width = `${o.w}px`; n.style.height = `${o.h}px`;
       n.classList.toggle('selected', this.doc.selection.has(page.uid));
       this.paint(n, page, o, i);
+      this.app.editor?.decorate(n, page, o);
     }
     for (const uid of [...this.nodes.keys()]) if (!visible.has(uid)) this.recycle(uid);
     // текущая страница — та, что в середине окна
@@ -131,7 +132,7 @@ export class Viewer {
     let n = this.nodes.get(page.uid);
     if (n) return n;
     n = this.pool.pop() || h('div', { class: 'vpage' }, h('canvas'));
-    n.dataset.uid = page.uid; n._key = null; n._painted = null;
+    n.dataset.uid = page.uid; n._key = null; n._painted = null; n._ovKey = null;
     this.inner.append(n);
     this.nodes.set(page.uid, n);
     return n;
@@ -165,6 +166,11 @@ export class Viewer {
     renderPage(page, o.w, 20 - Math.abs(i - this.findIndex(this.el.scrollTop)) / 100,
       () => this.nodes.get(uid) !== n || n.dataset.uid !== uid)
       .then(b => draw(b, true)).catch(e => { if (!e.cancelled) console.warn('page', e.message); });
+  }
+  /** Перерисовать слои правок видимых страниц (без перерисовки самих страниц). */
+  refreshOverlays() {
+    for (const n of this.nodes.values()) n._ovKey = null;
+    this.render();
   }
   scrollToUid(uid, smooth = true) {
     if (!this.doc) return;
