@@ -52,7 +52,11 @@ class Core {
   }
   onLine(line) {
     let msg; try { msg = JSON.parse(line); } catch { return log('[core?] ' + line); }
-    if (msg.event === 'ready') return this._ready(msg);
+    if (msg.event === 'ready') {
+      // язык отчётов ядра переживает перезапуск ядра
+      if (this.lang) this.proc.stdin.write(JSON.stringify({ id: ++this.seq, method: 'set_lang', params: this.lang }) + '\n');
+      return this._ready(msg);
+    }
     if (msg.event) return broadcast('core-event', msg);
     const w = this.wait.get(msg.id); if (!w) return;
     this.wait.delete(msg.id);
@@ -62,6 +66,7 @@ class Core {
     w.resolve(r && typeof r === 'object' && !Array.isArray(r) ? { ...r, _ms: msg.ms } : r);
   }
   async call(method, params) {
+    if (method === 'set_lang') this.lang = params;
     await this.ready;
     const id = ++this.seq;
     return new Promise((resolve, reject) => {

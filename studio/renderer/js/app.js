@@ -12,6 +12,7 @@ import { setLayerView } from './pdf.js';
 import { LayersCmd } from './model.js';
 import { $, busy, confirm, dialog, field, fmtSize, h, plural, prompt, toast, withBusy } from './ui.js';
 import { Viewer } from './viewer.js';
+import { startI18n } from './i18n.js';
 
 const host = window.host;
 const OPEN_FILTERS = [
@@ -433,8 +434,8 @@ class App {
   dragEnded() { clearTimeout(this._tabT); this._tabDoc = null; for (const t of this.tabsEl.children) t.classList.remove('drop-hover'); }
 
   // ================================================================ команды со страницами
-  undo() { this.editor.finishText(); const c = this.active?.history.undo(); if (c) { this.status(`Отменено: ${c.label}`); F.sound('undo'); } }
-  redo() { this.editor.finishText(); const c = this.active?.history.redo(); if (c) { this.status(`Повторено: ${c.label}`); F.sound('undo'); } }
+  undo() { this.editor.finishText(); const c = this.active?.history.undo(); if (c) { this.status(`Отменено: ${c.label}`); F.sound('undo'); } else if (this.active) this.status('Нечего отменять'); }
+  redo() { this.editor.finishText(); const c = this.active?.history.redo(); if (c) { this.status(`Повторено: ${c.label}`); F.sound('undo'); } else if (this.active) this.status('Нечего повторять'); }
   rotate(delta) { const u = this.selectedUids(); if (u.length) this.active.run(new RotateCmd(this.active, u, delta)); }
   duplicate() { const u = this.selectedUids(); if (u.length) this.active.run(duplicateCmd(this.active, u)); }
   remove() {
@@ -554,7 +555,9 @@ class App {
     for (const old of Object.keys(map)) forget(old);
   }
   async extract() {
-    const d = this.active, u = this.selectedUids();
+    const d = this.active; if (!d) return;
+    if (!this.selectedUids().length && this.viewer.currentUid) this.select(d, [this.viewer.currentUid], this.viewer.currentUid);   // ничего не выделено — текущая страница
+    const u = this.selectedUids();
     if (!u.length) return;
     const pages = d.pages.filter(p => d.selection.has(p.uid));
     const p = await host.saveDialog({ title: 'Извлечь страницы', defaultPath: `${d.title}_стр${d.indexOf(u[0]) + 1}${u.length > 1 ? `-${d.indexOf(u[u.length - 1]) + 1}` : ''}.pdf`, filters: [{ name: 'PDF', extensions: ['pdf'] }] });
@@ -824,6 +827,7 @@ class App {
   }
 }
 
+startI18n();
 window.app = new App();
 const info = await host.info();
 if (info.test) import('./test.js').then(m => m.run(window.app));

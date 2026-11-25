@@ -28,6 +28,7 @@ export class Viewer {
     }, { passive: false });
     new ResizeObserver(() => requestAnimationFrame(() => { if (this.fit) this.fitWidth(); else this.layout(); })).observe(this.el);
     this.el.addEventListener('click', e => {
+      if (this.app.editor?.tool === 'hand' || this.app.editor?.spaceDown) return;     // рука ничего не выбирает
       const n = e.target.closest('.vpage');
       if (n && this.doc) this.app.select(this.doc, [n.dataset.uid], n.dataset.uid, { fromViewer: true });
     });

@@ -14,6 +14,7 @@ import re
 from typing import Optional
 
 import pymupdf
+from .i18n import t as L
 
 TYPES = {
     pymupdf.PDF_WIDGET_TYPE_TEXT: "text", pymupdf.PDF_WIDGET_TYPE_CHECKBOX: "check",
@@ -95,7 +96,7 @@ def apply_form_edits(page: pymupdf.Page, edits: list[dict], derot) -> None:
 
 def _unique_name(doc: pymupdf.Document, base: str) -> str:
     names = {w.field_name for p in doc for w in (p.widgets() or [])}
-    base = base.strip().replace(".", "_") or "Поле"     # точка в имени поля PDF — разделитель иерархии
+    base = base.strip().replace(".", "_") or L("Поле")     # точка в имени поля PDF — разделитель иерархии
     if base not in names:
         return base
     k = 2
@@ -108,8 +109,8 @@ def add_field(page: pymupdf.Page, e: dict, derot) -> pymupdf.Widget:
     ft = e.get("ftype", "text")
     w = pymupdf.Widget()
     w.rect = derot(e["rect"])
-    w.field_name = _unique_name(page.parent, e.get("name") or {"check": "Флажок", "date": "Дата", "signature": "Подпись",
-                                                                  "combo": "Список"}.get(ft, "Поле"))
+    w.field_name = _unique_name(page.parent, e.get("name") or L({"check": "Флажок", "date": "Дата", "signature": "Подпись",
+                                                                    "combo": "Список"}.get(ft, "Поле")))
     if e.get("tooltip"):
         w.field_label = e["tooltip"]
     size = float(e.get("size") or 0)
@@ -251,7 +252,7 @@ def detect_fields(src: str, index: int) -> dict:
                                 r = V(chars[i]["bbox"])
                                 sq = min(r.width, r.height)
                                 c = pymupdf.Rect(r.x0, (r.y0 + r.y1) / 2 - sq / 2, r.x0 + sq, (r.y0 + r.y1) / 2 + sq / 2)
-                                add("check", c, _label(text_words, c.x1 + 200, (c.y0 + c.y1) / 2, c.height) or "Флажок")
+                                add("check", c, _label(text_words, c.x1 + 200, (c.y0 + c.y1) / 2, c.height) or L("Флажок"))
                             i += 1
         # 2) векторные линии и прямоугольники
         hlines, boxes = [], []
@@ -283,7 +284,7 @@ def detect_fields(src: str, index: int) -> dict:
                 if not inside:
                     lab = " ".join(w[4] for w in sorted([w for w in text_words if abs((w[1] + w[3]) / 2 - (r.y0 + r.y1) / 2) < sq
                                                          and 0 <= w[0] - r.x1 < 120], key=lambda w: w[0])[:4])
-                    add("check", r, lab[:40] or "Флажок")
+                    add("check", r, lab[:40] or L("Флажок"))
                 continue
             if r.width >= 40 and 12 <= r.height <= 48:
                 if any(pymupdf.Rect(w[:4]).intersects(r) for w in text_words):

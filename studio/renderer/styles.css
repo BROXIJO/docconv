@@ -499,3 +499,7 @@ body[data-tool="stamp"] .vpage, body[data-tool="callout"] .vpage, body[data-tool
 .ctx-item kbd { font: 11px/1 ui-monospace, Consolas, monospace; color: var(--faint); }
 .ctx-sep { height: 1px; background: var(--border); margin: 4px 6px; }
 .ctx-title { font-size: 11px; font-weight: 700; color: var(--muted); padding: 5px 9px 4px; text-transform: uppercase; letter-spacing: .03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmdk-item.off { opacity: .45; }
+body[data-tool="hand"] .vpage, body.space-pan .vpage, body.space-pan #viewer { cursor: grab; }
+body.panning, body.panning .vpage, body.panning #viewer { cursor: grabbing !important; user-select: none; }
+body[data-tool="hand"] .vpage svg.ov *, body.space-pan .vpage svg.ov * { pointer-events: none !important; }

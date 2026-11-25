@@ -76,6 +76,7 @@ const P = {
   case: '<path d="M3 17l4-10 4 10M4.5 13.5h5"/><path d="M17 11.5a3 3 0 1 0 0 5.5 3 3 0 0 0 0-5.5zM20 10v7"/>',
   wholeword: '<path d="M3 6v12M21 6v12"/><path d="M7 9l1.5 6 2-4 2 4 1.5-6"/>',
   // этап 4
+  hand: '<path d="M8 12.5V6a1.5 1.5 0 0 1 3 0v5.5M11 11V4.5a1.5 1.5 0 0 1 3 0V11M14 11V6a1.5 1.5 0 0 1 3 0v6.5M8 12.5V10a1.5 1.5 0 0 0-3 0v4c0 4 2.5 7 7 7h1c3.3 0 5-2.4 5-6v-2.5"/>',
   'stamp-s': '<rect x="3" y="6" width="18" height="10" rx="2.5"/><path d="M6.5 11h11M7 19.5h10" /><path d="M5.5 8.5h13" opacity=".4"/>',
   callout: '<rect x="9" y="3.5" width="12" height="8" rx="1.5"/><path d="M12 11.5L4 20M4 20l.5-3.6M4 20l3.6-.5"/>',
   ruler: '<rect x="2.5" y="8" width="19" height="8" rx="1.5" transform="rotate(-30 12 12)"/><path d="M8 9.5l1 1.7M11 7.8l1.5 2.5M14 6l1 1.7"/>',

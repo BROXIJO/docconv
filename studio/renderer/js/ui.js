@@ -1,5 +1,6 @@
 // Общие элементы интерфейса: уведомления, окна-диалоги, индикатор хода операции.
 import { icon } from './icons.js';
+import { pluralForm } from './i18n.js';
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 export function h(tag, attrs = {}, ...children) {
@@ -72,7 +73,7 @@ export const busy = {
     $('#busy-bar').style.width = '0%';
     const c = $('#busy-cancel');
     if (c) {
-      c.style.display = cancel ? '' : 'none'; c.disabled = false; c.textContent = 'Отменить';
+      c.style.display = cancel ? '' : 'none'; c.disabled = false; c.textContent = 'Отмена';
       // ядро прерывает длительную операцию на ближайшем шаге (страница, файл)
       c.onclick = () => { c.disabled = true; c.textContent = 'Отмена…'; window.host.core('cancel', {}).catch(() => {}); };
     }
@@ -97,6 +98,5 @@ export function fmtSize(b) {
 }
 
 export function plural(n, one, few, many) {
-  const m10 = n % 10, m100 = n % 100;
-  return m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many;
+  return pluralForm(n, one, few, many);
 }

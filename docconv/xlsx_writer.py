@@ -269,10 +269,17 @@ def write_page(ws, lay: PageLayout, fonts, doc, overrides: dict):
         _add_image(ws, data, im.item.bbox)
     # ---------------- печать
     ws.page_setup.orientation = "landscape" if W > H else "portrait"
-    sizes = {(210, 297): 9, (297, 420): 8, (148, 210): 11}
+    # коды размеров бумаги Excel (ECMA-376): A4, A3, A5, A2, B4, B5, Letter, Legal, Tabloid, Executive
+    sizes = {(210, 297): 9, (297, 420): 8, (148, 210): 11, (420, 594): 66, (250, 353): 12, (176, 250): 13,
+             (216, 279): 1, (216, 356): 5, (279, 432): 3, (184, 267): 7}
     key = (round(min(W, H)), round(max(W, H)))
     if key in sizes:
         ws.page_setup.paperSize = sizes[key]
+    else:
+        # формата нет в Excel (A1, A0, нестандартный лист) — печать с вписыванием на одну страницу
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 1
     ws.page_margins.left = ws.page_margins.right = ws.page_margins.top = ws.page_margins.bottom = 0
     ws.page_margins.header = ws.page_margins.footer = 0
     ws.page_setup.scale = 100

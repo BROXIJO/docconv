@@ -79,7 +79,7 @@ def _methods():
             b = str(tmp / f"b-{stamp}.pdf"); pages.assemble(b_pages, b)
         return compare.compare(a, b, text, visual, progress)
 
-    from . import batch, compare, edits, extra, forms, search, sign, speech
+    from . import batch, compare, edits, extra, forms, i18n, search, sign, speech
 
     return {
         "dictation_status": speech.dictation_status,
@@ -117,6 +117,8 @@ def _methods():
         "fonts_available": edits.fonts_available,
         "page_annots": edits.page_annots,
         "font_metrics": edits.font_metrics,
+        "glyph_advances": edits.glyph_advances,
+        "set_lang": i18n.set_lang,
         "sign": sign.sign_pdf,
         "cert_info": sign.cert_info,
         "verify_signatures": sign.verify,

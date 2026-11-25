@@ -6,6 +6,7 @@ import { icon } from './icons.js';
 import { LayersCmd, pageRef, replaceAllCmd } from './model.js';
 import { renderPage } from './pdf.js';
 import { $, dialog, field, h, plural, toast, withBusy } from './ui.js';
+import { LANGS, lang, setLang, tr } from './i18n.js';
 
 const host = window.host;
 const ls = { get: (k, d = null) => { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
@@ -27,14 +28,15 @@ export function sound(kind = 'tick') {
 // ====================================================================== палитра команд
 export function commands(app) {
   const d = () => app.active, ed = app.editor;
-  const C = (id, label, run, opt = {}) => ({ id, label, run, icon: opt.icon || 'cursor', hot: opt.hot || '', need: opt.need ?? 'doc', kw: opt.kw || '' });
+  // can() — доступна ли команда сейчас; why — почему нет (палитра показывает недоступные серыми)
+  const C = (id, label, run, opt = {}) => ({ id, label, run, icon: opt.icon || 'cursor', hot: opt.hot || '', need: opt.need ?? 'doc', kw: opt.kw || '', can: opt.can, why: opt.why || '' });
   const list = [
     C('open', 'Открыть файлы', () => app.openDialog(), { icon: 'open', hot: 'Ctrl+O', need: null }),
     C('save', 'Сохранить', () => app.save(), { icon: 'save', hot: 'Ctrl+S' }),
     C('saveas', 'Сохранить как…', () => app.saveAs(), { icon: 'save', hot: 'Ctrl+Shift+S' }),
     C('merge', 'Объединить: добавить файлы', () => app.addFilesDialog(), { icon: 'merge', hot: 'Ctrl+Shift+I' }),
-    C('undo', 'Отменить', () => app.undo(), { icon: 'undo', hot: 'Ctrl+Z' }),
-    C('redo', 'Повторить', () => app.redo(), { icon: 'redo', hot: 'Ctrl+Y' }),
+    C('undo', 'Отменить', () => app.undo(), { icon: 'undo', hot: 'Ctrl+Z', can: () => d()?.history.canUndo, why: 'Нечего отменять' }),
+    C('redo', 'Повторить', () => app.redo(), { icon: 'redo', hot: 'Ctrl+Y', can: () => d()?.history.canRedo, why: 'Нечего повторять' }),
     C('rotr', 'Повернуть страницы по часовой', () => app.rotate(90), { icon: 'rotate-r', hot: 'Ctrl+Shift++' }),
     C('rotl', 'Повернуть страницы против часовой', () => app.rotate(-90), { icon: 'rotate-l', hot: 'Ctrl+Shift+−' }),
     C('dup', 'Дублировать страницы', () => app.duplicate(), { icon: 'copy', hot: 'Ctrl+D' }),
@@ -67,7 +69,7 @@ export function commands(app) {
     C('tts', 'Читать страницу вслух', () => speech.toggle(app), { icon: 'speaker', hot: 'Ctrl+Shift+Y' }),
     C('dictate', 'Диктовка текста голосом', () => dictation(app), { icon: 'mic' }),
     C('theme', 'Сменить тему', () => app.toggleTheme(), { icon: 'moon', hot: 'Ctrl+Shift+L', need: null }),
-    C('zoomfit', 'Масштаб по ширине', () => app.viewer.fitWidth(), { icon: 'fit', hot: 'Ctrl+1' }),
+    C('zoomfit', 'Масштаб по ширине', () => { app.viewer.fitWidth(); app.status(`Масштаб по ширине: ${Math.round(app.viewer.zoom * 100)} %`); }, { icon: 'fit', hot: 'Ctrl+1' }),
     C('settings', 'Параметры', () => settingsDialog(app), { icon: 'settings', hot: 'Ctrl+,', need: null }),
     C('help', 'Сочетания клавиш', () => helpDialog(app), { icon: 'info', hot: 'F1', need: null }),
   ];
@@ -86,7 +88,7 @@ export class CommandPalette {
     let items = [], sel = 0;
     const score = (c, q) => {
       if (!q) return 1 + (recent.includes(c.id) ? 10 - recent.indexOf(c.id) : 0);
-      const t = `${c.label} ${c.kw}`.toLowerCase(), words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const t = `${c.label} ${tr(c.label)} ${c.kw}`.toLowerCase(), words = q.toLowerCase().split(/\s+/).filter(Boolean);
       let s = 0;
       for (const w of words) { const i = t.indexOf(w); if (i < 0) return 0; s += i === 0 ? 3 : t[i - 1] === ' ' ? 2 : 1; }
       return s + (recent.includes(c.id) ? 1 : 0);
@@ -95,7 +97,7 @@ export class CommandPalette {
       const q = input.value.trim();
       items = all.map(c => [c, score(c, q)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).map(x => x[0]).slice(0, 14);
       sel = Math.min(sel, Math.max(0, items.length - 1));
-      list.replaceChildren(...(items.length ? items.map((c, i) => h('button', { class: `cmdk-item ${i === sel ? 'on' : ''}`, role: 'option', onmousemove: () => { if (sel !== i) { sel = i; draw(); } }, onclick: () => this.run(c) },
+      list.replaceChildren(...(items.length ? items.map((c, i) => h('button', { class: `cmdk-item ${i === sel ? 'on' : ''}${c.can && !c.can() ? ' off' : ''}`, title: c.can && !c.can() ? c.why : '', role: 'option', onmousemove: () => { if (sel !== i) { sel = i; draw(); } }, onclick: () => this.run(c) },
         h('span', { class: 'cmdk-ic', html: icon(c.icon, 17) }), h('span', { class: 'cmdk-label' }, c.label), c.hot ? h('kbd', {}, c.hot) : null)) : [h('div', { class: 'cmdk-empty muted' }, 'Ничего не найдено')]));
     };
     input.addEventListener('input', () => { sel = 0; draw(); });
@@ -116,6 +118,7 @@ export class CommandPalette {
   }
   close() { const el = this.el; this.el = null; if (el) { el.classList.remove('in'); setTimeout(() => el.remove(), 140); } }
   run(c) {
+    if (c.can && !c.can()) { toast(c.why, 'info', 2500); return; }
     this.close();
     const recent = [c.id, ...JSON.parse(ls.get('cmd-recent', '[]')).filter(x => x !== c.id)].slice(0, 8);
     ls.set('cmd-recent', JSON.stringify(recent));
@@ -404,7 +407,7 @@ export function toolbarGroups() {
     if (!cur) { cur = { idx: groups.length, els: [] }; groups.push(cur); }
     cur.els.push(el);
   }
-  for (const g of groups) { g.title = g.els.map(e => e.title || e.textContent).filter(Boolean).map(t => t.replace(/\s*\(.*$/, '')).join(', '); g.els.forEach(e => { e.dataset.group = g.idx; }); }
+  for (const g of groups) { g.title = g.els.map(e => e.title || e.querySelector('button')?.title || e.querySelector('button span')?.textContent || e.textContent).filter(Boolean).map(t => t.replace(/\s*\(.*$/, '')).join(', '); g.els.forEach(e => { e.dataset.group = g.idx; }); }
   return groups;
 }
 export function applyToolbar() {
@@ -417,24 +420,26 @@ export async function settingsDialog(app) {
   const grid = h('select', {}, ...[['0', 'нет'], ['5', '5 мм'], ['10', '10 мм']].map(([v, t]) => h('option', { value: v, selected: ls.get('grid', '0') === v || null }, t)));
   const auto = h('select', {}, ...[['30', 'каждые 30 с'], ['60', 'каждую минуту'], ['300', 'каждые 5 минут'], ['0', 'выключено']].map(([v, t]) => h('option', { value: v, selected: ls.get('autosave', '60') === v || null }, t)));
   const snd = h('input', { type: 'checkbox', checked: ls.get('sounds') === '1' || null });
-  const voices = speechSynthesis.getVoices().filter(v => /ru|en/i.test(v.lang));
+  const lng = h('select', { translate: 'no' }, ...LANGS.map(([v, t]) => h('option', { value: v, selected: v === lang || null }, t)));
+  const voices = speechSynthesis.getVoices().filter(v => /^(ru|en|pt|es|it)/i.test(v.lang));
   const voice = h('select', {}, ...voices.map(v => h('option', { value: v.name, selected: (speech.voice()?.name === v.name) || null }, `${v.name} (${v.lang})`)));
   const rate = h('input', { type: 'range', min: 0.6, max: 1.8, step: 0.1, value: ls.get('tts-rate', '1') });
   const groups = toolbarGroups(), hidden = new Set(JSON.parse(ls.get('toolbar-hidden', '[]')));
   const tb = groups.map(g => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !hidden.has(g.idx) || null, 'data-g': g.idx }), g.title.slice(0, 70)));
   const r = await dialog({ title: 'Параметры', wide: true, ok: 'Сохранить', body: h('div', { class: 'settings' },
-    h('h3', {}, 'Общие'), field('Ваше имя (автор комментариев и штампов)', name),
+    h('h3', {}, 'Общие'), h('div', { class: 'row' }, field('Язык интерфейса', lng), field('Ваше имя (автор комментариев и штампов)', name)),
     h('div', { class: 'row' }, field('Автосохранение', auto), h('label', { class: 'check' }, snd, 'Звуки действий')),
     h('h3', {}, 'Правка'), h('label', { class: 'check' }, snap, 'Привязка к краям и центрам объектов и листа (Alt — временно отключить)'), field('Сетка привязки', grid),
     h('h3', {}, 'Чтение вслух'), h('div', { class: 'row' }, field('Голос', voice), field('Скорость', rate)),
     h('h3', {}, 'Панель инструментов'), h('div', { class: 'tb-groups' }, ...tb)),
     onOk: () => true });
   if (!r) return;
-  ls.set('author', name.value.trim() || 'Пользователь');
+  ls.set('author', name.value.trim() || tr('Пользователь'));
   ls.set('snap', snap.checked ? '1' : '0'); ls.set('grid', grid.value); ls.set('sounds', snd.checked ? '1' : '0');
   if (ls.get('autosave', '60') !== auto.value) { ls.set('autosave', auto.value); clearInterval(app.autosave.timer); app.autosave = new AutoSave(app); }
   if (voice.value) ls.set('voice', voice.value); ls.set('tts-rate', rate.value);
   ls.set('toolbar-hidden', JSON.stringify(tb.map(l => l.querySelector('input')).filter(i => !i.checked).map(i => +i.dataset.g)));
+  if (lng.value !== lang) setLang(lng.value);
   applyToolbar();
   app.viewer.refreshOverlays();
   toast('Параметры сохранены', 'ok');

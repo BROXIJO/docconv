@@ -14,6 +14,7 @@ from typing import Callable, Optional
 
 import numpy as np
 import pymupdf
+from .i18n import t as L
 
 Progress = Optional[Callable[[int, int, str], None]]
 VIS_DPI = 72              # растр для сравнения изображений: 1 пиксель = 1 пункт
@@ -173,7 +174,7 @@ def compare(a: str, b: str, text: bool = True, visual: bool = True, progress: Pr
         wa = [_words(p) for p in da]
         wb = [_words(p) for p in db]
         if progress:
-            progress(0, max(1, da.page_count), "Сопоставление страниц")
+            progress(0, max(1, da.page_count), L("Сопоставление страниц"))
         pairs = _align([_signature(p, w) for p, w in zip(da, wa)], [_signature(p, w) for p, w in zip(db, wb)])
         out = []
         stats = {"pages_a": da.page_count, "pages_b": db.page_count, "same": 0, "changed": 0, "added": 0, "removed": 0,
@@ -210,7 +211,7 @@ def compare(a: str, b: str, text: bool = True, visual: bool = True, progress: Pr
                     stats["same"] += 1
             out.append(item)
             if progress and k % 5 == 0:
-                progress(k + 1, len(pairs), "Сравнение страниц")
+                progress(k + 1, len(pairs), L("Сравнение страниц"))
         sizes_a = [[p.rect.width, p.rect.height] for p in da]
         sizes_b = [[p.rect.width, p.rect.height] for p in db]
     finally:
@@ -220,7 +221,7 @@ def compare(a: str, b: str, text: bool = True, visual: bool = True, progress: Pr
             "seconds": round(time.time() - t0, 3)}
 
 
-def compare_report(result: dict, out: str, title_a: str = "Версия 1", title_b: str = "Версия 2",
+def compare_report(result: dict, out: str, title_a: str = "", title_b: str = "",
                    only_changed: bool = True) -> dict:
     """Отчёт PDF: сводка и развороты «было | стало» с подсветкой отличий."""
     from .edits import font_file
@@ -230,16 +231,17 @@ def compare_report(result: dict, out: str, title_a: str = "Версия 1", titl
     rep = pymupdf.open()
     RED, GREEN, ORANGE = (0.86, 0.15, 0.15), (0.1, 0.6, 0.25), (0.95, 0.55, 0.05)
     s = result["summary"]
+    title_a, title_b = title_a or L("Версия 1"), title_b or L("Версия 2")
     W, H = 842, 595
     pg = rep.new_page(width=W, height=H)
     y = 60
-    pg.insert_text((40, y), "Сравнение документов", fontsize=22, fontname="B", fontfile=bold)
+    pg.insert_text((40, y), L("Сравнение документов"), fontsize=22, fontname="B", fontfile=bold)
     y += 34
-    for line in (f"Было: {title_a} ({s['pages_a']} стр.)", f"Стало: {title_b} ({s['pages_b']} стр.)", "",
-                 f"Страниц без изменений: {s['same']}", f"Изменено страниц: {s['changed']}",
-                 f"Добавлено страниц: {s['added']}", f"Удалено страниц: {s['removed']}",
-                 f"Изменений текста: {s['text_changes']}", f"Изменений изображения: {s['visual_changes']}", "",
-                 "Красным — удалённый или заменённый текст, зелёным — новый, оранжевым — изменения изображения."):
+    for line in (L("Было: {} ({} стр.)", title_a, s["pages_a"]), L("Стало: {} ({} стр.)", title_b, s["pages_b"]), "",
+                 L("Страниц без изменений: {}", s["same"]), L("Изменено страниц: {}", s["changed"]),
+                 L("Добавлено страниц: {}", s["added"]), L("Удалено страниц: {}", s["removed"]),
+                 L("Изменений текста: {}", s["text_changes"]), L("Изменений изображения: {}", s["visual_changes"]), "",
+                 L("Красным — удалённый или заменённый текст, зелёным — новый, оранжевым — изменения изображения.")):
         pg.insert_text((40, y), line, fontsize=12, fontname="R", fontfile=font)
         y += 20
     for item in result["pairs"]:
@@ -247,15 +249,15 @@ def compare_report(result: dict, out: str, title_a: str = "Версия 1", titl
             continue
         pg = rep.new_page(width=W, height=H)
         ia, ib = item["a"], item["b"]
-        head = (f"Стр. {ia + 1 if ia is not None else '—'}  →  стр. {ib + 1 if ib is not None else '—'}: "
-                + {"added": "страница добавлена", "removed": "страница удалена", "same": "без изменений"}.get(
-                    item["status"], f"изменений {len(item['changes'])}"))
+        head = (L("Стр. {}  →  стр. {}: ", ia + 1 if ia is not None else "—", ib + 1 if ib is not None else "—")
+                + {"added": L("страница добавлена"), "removed": L("страница удалена"), "same": L("без изменений")}.get(
+                    item["status"], L("изменений {}", len(item["changes"]))))
         pg.insert_text((24, 26), head, fontsize=12, fontname="B", fontfile=bold)
         boxes = [pymupdf.Rect(20, 40, W / 2 - 8, H - 16), pymupdf.Rect(W / 2 + 8, 40, W - 20, H - 16)]
         for side, (doc, idx, box) in enumerate(((da, ia, boxes[0]), (db, ib, boxes[1]))):
             pg.draw_rect(box, color=(0.8, 0.82, 0.86), width=0.6)
             if idx is None:
-                pg.insert_text((box.x0 + 12, box.y0 + 24), "нет страницы", fontsize=11, fontname="R", fontfile=font,
+                pg.insert_text((box.x0 + 12, box.y0 + 24), L("нет страницы"), fontsize=11, fontname="R", fontfile=font,
                                color=(0.5, 0.5, 0.5))
                 continue
             src = doc[idx]

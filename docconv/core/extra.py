@@ -22,6 +22,7 @@ from typing import Callable, Optional
 
 import numpy as np
 import pymupdf
+from .i18n import t as L
 
 from ..paths import user_data
 
@@ -131,11 +132,11 @@ def _num(v: float, n: int = 1) -> str:
 
 
 def _fmt_len(mm: float) -> str:
-    return f"{_num(mm / 1000, 3)} м" if mm >= 10000 else f"{_num(mm)} мм"
+    return f"{_num(mm / 1000, 3)} {L('м')}" if mm >= 10000 else f"{_num(mm)} {L('мм')}"
 
 
 def _fmt_area(mm2: float) -> str:
-    return f"{_num(mm2 / 1e6, 3)} м²" if mm2 >= 1e6 else f"{_num(mm2 / 100, 2)} см²"
+    return f"{_num(mm2 / 1e6, 3)} {L('м²')}" if mm2 >= 1e6 else f"{_num(mm2 / 100, 2)} {L('см²')}"
 
 
 # ====================================================================== штамп
@@ -188,7 +189,7 @@ def apply_extra(page: pymupdf.Page, edits: list[dict], pt, rect, hidden) -> None
             if page.rotation:                           # штамп «прямо» для читателя повёрнутой страницы
                 pix = _rotate_pixmap(pix, page.rotation)
             a = page.add_stamp_annot(rect(e["rect"]), stamp=pix)
-            a.set_info(title=author, content=e.get("text", ""), subject="Штамп")
+            a.set_info(title=author, content=e.get("text", ""), subject=L("Штамп"))
             a.update()
         elif t == "callout":
             col = _rgb(e.get("color"), (0.9, 0.2, 0.15))
@@ -216,7 +217,7 @@ def apply_extra(page: pymupdf.Page, edits: list[dict], pt, rect, hidden) -> None
                 a.update(fill_color=col, opacity=None)
             a.set_border(width=float(e.get("width") or 1))
             a.set_colors(stroke=col, fill=col if e["kind"] != "distance" else None)
-            a.set_info(title=author, content=label, subject="Измерение")
+            a.set_info(title=author, content=label, subject=L("Измерение"))
             a.update(opacity=0.35 if e["kind"] != "distance" else None)
             # подпись значения — отдельной надписью рядом (видна в любой программе)
             xs, ys = [p[0] for p in e["points"]], [p[1] for p in e["points"]]
@@ -228,7 +229,7 @@ def apply_extra(page: pymupdf.Page, edits: list[dict], pt, rect, hidden) -> None
             hex_ = "#%02x%02x%02x" % tuple(int(c * 255) for c in col)
             t_ = page.add_freetext_annot(lr, f"<p>{_esc(label)}</p>", fontsize=fs, richtext=True, fill_color=(1, 1, 1), rotate=page.rotation,
                                          style=f"font-family: Arial; font-size: {fs}pt; color: {hex_}")
-            t_.set_info(title=author, content=label, subject="Измерение")
+            t_.set_info(title=author, content=label, subject=L("Измерение"))
             t_.update()
 
 
@@ -317,7 +318,7 @@ def clean_scan(pages: list[dict], out: str = "", deskew: bool = True, despeckle:
     try:
         for k, pg in enumerate(pages):
             if progress:
-                progress(k, len(pages), "Очистка сканов")
+                progress(k, len(pages), L("Очистка сканов"))
             src = opened.get(pg["src"]) or opened.setdefault(pg["src"], pymupdf.open(pg["src"]))
             page = src[pg["index"]]
             W, H = page.rect.width, page.rect.height

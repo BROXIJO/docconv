@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import pymupdf
+from .i18n import t as L
 
 from .pages import IMAGE_EXT, OFFICE_EXT, assemble, import_file
 
@@ -150,7 +151,7 @@ def process_file(src: str, actions: list[dict], out_path: str, state: dict) -> d
                         ocr_words(pdf, k, lang, doc[k])
                         pg["edits"].append({"type": "ocr", "src": pdf, "index": k, "lang": lang})
                         cnt += 1
-                notes.append(f"распознано страниц: {cnt}")
+                notes.append(L("распознано страниц: {}", cnt))
             elif op == "redact":
                 rx = compile_query(a.get("query", ""), bool(a.get("regex")), bool(a.get("case")), bool(a.get("whole")),
                                    a.get("presets"))
@@ -162,7 +163,7 @@ def process_file(src: str, actions: list[dict], out_path: str, state: dict) -> d
                         pg["edits"].append({"type": "redact", "rects": [[r[0] - 0.5, r[1] - 0.5, r[2] + 0.5, r[3] + 0.5] for r in rects],
                                             "fill": "#000000"})
                         cnt += len(rects)
-                notes.append(f"скрыто фрагментов: {cnt}")
+                notes.append(L("скрыто фрагментов: {}", cnt))
             elif op == "marks":
                 marks = dict(a.get("marks") or {})
                 if marks.get("bates"):
@@ -176,10 +177,10 @@ def process_file(src: str, actions: list[dict], out_path: str, state: dict) -> d
     if marks and marks.get("bates"):
         state["bates"] = state.get("bates", 0) + res["pages"]
     if res.get("redaction") and not res["redaction"]["ok"]:
-        notes.append(f"ВНИМАНИЕ: проверка сокрытия нашла остатки: {len(res['redaction']['leaks'])}")
+        notes.append(L("ВНИМАНИЕ: проверка сокрытия нашла остатки: {}", len(res["redaction"]["leaks"])))
     if opt:
         o = optimize(work, work, int(opt.get("dpi", 150)), int(opt.get("quality", 75)))
-        notes.append(f"сжатие: {o['before'] // 1024} → {o['after'] // 1024} КБ")
+        notes.append(L("сжатие: {} → {} КБ", o["before"] // 1024, o["after"] // 1024))
     if fmt != "pdf":
         try:
             export_file(work, out_path, fmt)
@@ -202,7 +203,7 @@ def batch(actions: list[dict], out_dir: str, inputs: Optional[list] = None, fold
     base = Path(folder) if folder else None
     for k, src in enumerate(files):
         if progress:
-            progress(k, len(files), f"Обработка: {Path(src).name}")
+            progress(k, len(files), L("Обработка: {}", Path(src).name))
         rel = Path(src).relative_to(base).parent if base and recursive else Path()
         dst = outd / rel / f"{Path(src).stem}{suffix}.{fmt}"
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -225,14 +226,14 @@ def batch(actions: list[dict], out_dir: str, inputs: Optional[list] = None, fold
         item["seconds"] = round(time.time() - t1, 2)
         items.append(item)
     if progress:
-        progress(len(files), len(files), "Отчёт")
+        progress(len(files), len(files), L("Отчёт"))
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-    report = outd / f"отчёт_обработки_{stamp}.csv"
+    report = outd / f"{L('отчёт_обработки')}_{stamp}.csv"
     with open(report, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
-        w.writerow(["Файл", "Результат", "Статус", "Страниц", "Размер до, КБ", "Размер после, КБ", "Время, с", "Примечания"])
+        w.writerow([L(x) for x in ("Файл", "Результат", "Статус", "Страниц", "Размер до, КБ", "Размер после, КБ", "Время, с", "Примечания")])
         for it in items:
-            w.writerow([it["src"], it["out"] if it["ok"] else "", "готово" if it["ok"] else f"ошибка: {it['error']}",
+            w.writerow([it["src"], it["out"] if it["ok"] else "", L("готово") if it["ok"] else L("ошибка: {}", it["error"]),
                         it["pages"], round(it["size_in"] / 1024), round(it["size_out"] / 1024), str(it["seconds"]).replace(".", ","),
                         "; ".join(it["notes"])])
     ok = sum(1 for i in items if i["ok"])

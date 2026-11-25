@@ -53,7 +53,7 @@ def font_file(family: str, bold: bool = False, italic: bool = False) -> tuple[st
     Возвращает (путь, семейство, найдено_точно)."""
     idx = FontIndex.get()
     face = idx.face_by_family(family, bold, italic)
-    if face and face.index == 0 and not face.path.lower().endswith(".ttc"):
+    if face and face.index == 0:                     # .ttc — первый шрифт коллекции (его вставляет PyMuPDF)
         return face.path, face.family, True
     low = family.lower()
     fallback = "Times New Roman" if any(k in low for k in ("times", "serif", "roman", "cambria", "georgia")) and "sans" not in low \
@@ -85,8 +85,49 @@ def font_metrics(family: str, bold: bool = False, italic: bool = False) -> dict:
     return {"family": fam, "exact": exact, "adv": adv, "default": round(f.glyph_advance(0x20) or 0.5, 5)}
 
 
+# Знаки, которых нет в выбранном шрифте (китайский, японский, корейский, тайский, индийские письменности,
+# символы), набираются шрифтом Windows, где они есть: строка делится на отрезки по шрифтам.
+FALLBACK_FONTS = ["segoeui.ttf", "msyh.ttc", "YuGothR.ttc", "malgun.ttf", "Nirmala.ttf", "LeelawUI.ttf", "tahoma.ttf",
+                  "ebrima.ttf", "gadugi.ttf", "seguisym.ttf", "arialuni.ttf", "seguiemj.ttf"]
+_JOIN = {0x200B, 0x200D, 0xFE0F}
+
+
+@lru_cache(maxsize=1)
+def _fallbacks() -> tuple:
+    return tuple(str(FONTS_DIR / f) for f in FALLBACK_FONTS if (FONTS_DIR / f).exists())
+
+
+@lru_cache(maxsize=65536)
+def covering_font(path: str, cp: int) -> str:
+    """Файл шрифта, в котором есть знак cp: сам path или первый подходящий запасной."""
+    if cp < 0x80 or _font_obj(path).has_glyph(cp):
+        return path
+    for fp in _fallbacks():
+        if _font_obj(fp).has_glyph(cp):
+            return fp
+    return path
+
+
+def text_runs(text: str, path: str) -> list[tuple[str, str]]:
+    """[(отрезок, файл шрифта)] — пробелы и невидимые соединители остаются в текущем отрезке."""
+    out: list[list] = []
+    for ch in text:
+        fp = out[-1][1] if out and (ch.isspace() or ord(ch) in _JOIN) else covering_font(path, ord(ch))
+        if out and out[-1][1] == fp:
+            out[-1][0] += ch
+        else:
+            out.append([ch, fp])
+    return [(t, f) for t, f in out]
+
+
 def text_width(text: str, path: str, size: float) -> float:
-    return _font_obj(path).text_length(text, fontsize=size)
+    return sum(_font_obj(f).text_length(t, fontsize=size) for t, f in text_runs(text, path))
+
+
+def glyph_advances(family: str, bold: bool = False, italic: bool = False, chars: str = "") -> dict:
+    """Ширины знаков (доли кегля) с учётом запасных шрифтов — для знаков, которых нет в font_metrics."""
+    path = font_file(family, bold, italic)[0]
+    return {"adv": {ord(c): round(_font_obj(covering_font(path, ord(c))).glyph_advance(ord(c)), 5) for c in set(chars)}}
 
 
 def wrap(text: str, path: str, size: float, width: float) -> list[str]:
@@ -252,10 +293,18 @@ def _xref_pixmap(doc: pymupdf.Document, xref: int):
     return {"pixmap": pix}
 
 
-def _insert_line(page, pt_fn, x, y, text, path, size, color, opacity, fontname):
-    text = text.replace("\xa0", " ").replace("­", "")
-    page.insert_text(pt_fn(x, y), text, fontsize=size, fontname=fontname, fontfile=path, color=color,
-                     fill_opacity=opacity, rotate=page.rotation)
+def insert_runs(page, pt_fn, x, y, text, path, size, color, opacity, fname, morph=None, overlay=True):
+    """Строка в содержимое страницы: по отрезкам, каждый — шрифтом, где есть его знаки (урезанная копия)."""
+    text = text.replace(" ", " ").replace("­", "")
+    for t, f in text_runs(text, path):
+        fp = use_font(f)
+        page.insert_text(pt_fn(x, y), t, fontsize=size, fontname=fname(fp), fontfile=fp, color=color,
+                         fill_opacity=opacity, rotate=page.rotation, morph=morph, overlay=overlay)
+        x += _font_obj(f).text_length(t, fontsize=size)
+
+
+def _insert_line(page, pt_fn, x, y, text, path, size, color, opacity, fname):
+    insert_runs(page, pt_fn, x, y, text, path, size, color, opacity, fname)
 
 
 def apply_edits(page: pymupdf.Page, edits: list[dict]) -> dict:
@@ -322,14 +371,14 @@ def apply_edits(page: pymupdf.Page, edits: list[dict]) -> dict:
                     continue
                 w = text_width(ln, path, size)
                 x = x0 if align == 0 else (x0 + (x1 - x0 - w) / 2 if align == 1 else x1 - w)
-                _insert_line(page, pt, x, y0 + ASC_K * size + i * LINE_K * size, ln, use_font(path), size,
-                             _rgb(e.get("color")), float(e.get("opacity", 1)), fname(use_font(path)))
+                _insert_line(page, pt, x, y0 + ASC_K * size + i * LINE_K * size, ln, path, size,
+                             _rgb(e.get("color")), float(e.get("opacity", 1)), fname)
         elif t == "textedit":
             if not e.get("text"):
                 continue
             path, _, _ = font_file(e.get("font") or "Arial", bool(e.get("bold")), bool(e.get("italic")))
-            _insert_line(page, pt, e["origin"][0], e["origin"][1], e["text"], use_font(path), float(e["size"]),
-                         _rgb(e.get("color")), 1.0, fname(use_font(path)))
+            _insert_line(page, pt, e["origin"][0], e["origin"][1], e["text"], path, float(e["size"]),
+                         _rgb(e.get("color")), 1.0, fname)
         elif t == "ocr":
             from .search import insert_text_layer, ocr_words
             insert_text_layer(page, ocr_words(e["src"], int(e["index"]), e.get("lang") or "rus+eng") or [])
@@ -429,11 +478,11 @@ def prepare_fonts(chars: dict[str, set]) -> None:
     d = user_data() / "font_subsets"
     d.mkdir(parents=True, exist_ok=True)
     for path, cs in chars.items():
-        if not path.lower().endswith((".ttf", ".otf")):
+        if not path.lower().endswith((".ttf", ".otf", ".ttc")):
             continue
         cps = sorted({ord(c) for c in cs if ord(c) not in ALIASES and ord(c) >= 0x20} | {0x20, 0x2D, 0x3F})
         key = hashlib.sha1(f"{path}|{os.path.getsize(path)}|{','.join(map(str, cps))}".encode()).hexdigest()[:20]
-        out = d / f"{Path(path).stem[:24]}-{key}{Path(path).suffix}"
+        out = d / f"{Path(path).stem[:24]}-{key}.ttf"
         if not out.exists():
             try:
                 opts = fts.Options()
@@ -442,7 +491,8 @@ def prepare_fonts(chars: dict[str, set]) -> None:
                 opts.notdef_outline = True
                 opts.name_IDs = ["*"]
                 opts.drop_tables += ["DSIG", "GSUB", "GPOS", "kern", "meta"]
-                font = TTFont(path, lazy=True)              # ленивое чтение: ~0,1 с на шрифт вместо ~1 с
+                # ленивое чтение: ~0,1 с на шрифт; .ttc — первый шрифт коллекции (его же берёт PyMuPDF)
+                font = TTFont(path, lazy=True, fontNumber=0) if path.lower().endswith(".ttc") else TTFont(path, lazy=True)
                 s = fts.Subsetter(opts)
                 s.populate(unicodes=cps)
                 s.subset(font)
@@ -475,7 +525,9 @@ def collect_chars(pages: list[dict], marks: Optional[dict], title: str) -> dict[
         for e in pg.get("edits") or ():
             t = e.get("type")
             if t in ("text", "textedit"):
-                add(font_file(e.get("font") or "Arial", bool(e.get("bold")), bool(e.get("italic")))[0], e.get("text"))
+                fp = font_file(e.get("font") or "Arial", bool(e.get("bold")), bool(e.get("italic")))[0]
+                for run, f in text_runs(e.get("text") or "", fp):
+                    add(f, run)
             elif t == "ocr":
                 from .search import ocr_words
                 ws = ocr_words(e["src"], int(e["index"]), e.get("lang") or "rus+eng", cache_only=True) or []
@@ -484,11 +536,13 @@ def collect_chars(pages: list[dict], marks: Optional[dict], title: str) -> dict[
         base = "0123456789.,:-/ " + (title or "")
         b = marks.get("bates") or {}
         base += str(b.get("prefix", "")) + str(b.get("suffix", ""))
-        add(font_file(marks.get("font") or "Arial")[0],
-            base + "".join((marks.get(k) or {}).get(s, "") for k in ("header", "footer") for s in ("left", "center", "right")))
+        hf = base + "".join((marks.get(k) or {}).get(s, "") for k in ("header", "footer") for s in ("left", "center", "right"))
+        for run, f in text_runs(hf, font_file(marks.get("font") or "Arial")[0]):
+            add(f, run)
         wm = marks.get("watermark") or {}
         if wm.get("text"):
-            add(font_file(wm.get("font") or "Arial", bool(wm.get("bold", True)))[0], wm["text"] + base)
+            for run, f in text_runs(wm["text"] + base, font_file(wm.get("font") or "Arial", bool(wm.get("bold", True)))[0]):
+                add(f, run)
     return out
 
 

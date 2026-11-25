@@ -48,6 +48,9 @@ export async function run(app) {
   const info = await window.host.info();
   const D = `${info.root}\\tests\\pages`;
   const TMP = `${info.root}\\out\\studio\\tmp`;
+  // проверки написаны для русского интерфейса; выбранный пользователем язык вернётся в конце
+  const I18N = await import('./i18n.js'), prevLang = localStorage.getItem('lang');
+  if (I18N.lang !== 'ru') I18N.setLang('ru');
   const report = { started: new Date().toISOString(), screen: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio }, scenarios: {}, checks: [] };
   const check = (name, ok, extra = '') => { report.checks.push({ name, ok: !!ok, extra }); console.log((ok ? 'OK   ' : 'FAIL ') + name + ' ' + extra); };
   const mouse = evs => window.host.test.mouse(evs);
@@ -215,6 +218,15 @@ export async function run(app) {
   } catch (e) {
     check('проверка на реальном документе выполнена без исключений', false, e.stack || String(e));
   }
+  if (info.part === 'cmds') try {
+    const { runCmds } = await import('./test_cmds.js');
+    await runCmds(app, { D, TMP, root: info.root, check, mouse, report });
+  } catch (e) { check('проверка команд без исключений', false, e.stack || String(e)); }
+  if (info.part === 'all' || info.part === 'fixes') try {
+    const { runFixes } = await import('./test_fixes.js');
+    await runFixes(app, { D, TMP, root: info.root, check, mouse, drag, click, report });
+  } catch (e) { check('проверка исправлений без исключений', false, e.stack || String(e)); }
+  if (prevLang === null) localStorage.removeItem('lang'); else localStorage.setItem('lang', prevLang);
   report.failed = report.checks.filter(c => !c.ok).length;
   report.finished = new Date().toISOString();
   await window.host.test.done(report);

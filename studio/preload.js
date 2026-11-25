@@ -1,6 +1,14 @@
 // Мост между интерфейсом и основным процессом: только явно перечисленные функции.
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+// перевод заголовков и фильтров системных окон (функцию передаёт интерфейс, см. i18n.js)
+let tr = null;
+const loc = o => {
+  if (!tr || !o) return o;
+  const t = s => (typeof s === 'string' ? tr(s) : s);
+  return { ...o, title: t(o.title), buttonLabel: t(o.buttonLabel), filters: o.filters?.map(f => ({ ...f, name: t(f.name) })) };
+};
+
 contextBridge.exposeInMainWorld('host', {
   // ошибка ядра — с чистым текстом (без «Error invoking remote method…»)
   core: (method, params) => ipcRenderer.invoke('core', method, params)
@@ -8,9 +16,10 @@ contextBridge.exposeInMainWorld('host', {
   onCoreEvent: cb => ipcRenderer.on('core-event', (_e, msg) => cb(msg)),
   initialFiles: () => ipcRenderer.invoke('app:initial-files'),
   onOpenFiles: cb => ipcRenderer.on('open-files', (_e, files) => cb(files)),
-  openDialog: opts => ipcRenderer.invoke('dialog:open', opts),
-  saveDialog: opts => ipcRenderer.invoke('dialog:save', opts),
-  dirDialog: opts => ipcRenderer.invoke('dialog:dir', opts),
+  openDialog: opts => ipcRenderer.invoke('dialog:open', loc(opts)),
+  saveDialog: opts => ipcRenderer.invoke('dialog:save', loc(opts)),
+  dirDialog: opts => ipcRenderer.invoke('dialog:dir', loc(opts)),
+  setTranslator: f => { tr = f; },
   showInFolder: p => ipcRenderer.invoke('shell:show', p),
   pathFor: file => webUtils.getPathForFile(file),          // путь файла, брошенного из проводника
   info: () => ipcRenderer.invoke('app:info'),

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 import pymupdf
+from .i18n import t as L
 
 from ..paths import user_data
 
@@ -83,7 +84,7 @@ def import_file(path: str, progress: Progress = None) -> dict:
         elif ext in OFFICE_EXT:
             from ..verify import render_to_pdf
             if progress:
-                progress(0, 1, f"Преобразование {p.name} через LibreOffice…")
+                progress(0, 1, L("Преобразование {} через LibreOffice…", p.name))
             with tempfile.TemporaryDirectory() as tmp:
                 shutil.copy2(render_to_pdf(p, Path(tmp)), out)
         else:
@@ -169,7 +170,7 @@ def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: 
                 for k in range(b - a + 1):
                     pos[(s, a + k)] = start + k
             if progress:
-                progress(dst.page_count, total, "Сбор страниц из файлов")
+                progress(dst.page_count, total, L("Сбор страниц из файлов"))
     # 2) одна перестановка: первые вхождения в нужном порядке (быстро даже для тысяч страниц)
     first_keys = list(dict.fromkeys((p["src"], p["index"]) for p in refs))
     dst.select([pos[k] for k in first_keys])
@@ -207,7 +208,7 @@ def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: 
                 if info.get("areas"):
                     redacted.append((k, info))
             if progress and k % 50 == 0:
-                progress(k, total, "Применение правок")
+                progress(k, total, L("Применение правок"))
     if layers:                                        # видимость и блокировка слоёв (OCG) по именам
         from .extra import apply_layers
         apply_layers(dst, layers)
@@ -217,7 +218,7 @@ def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: 
             p = dst[k]
             p.set_rotation((p.rotation + rot) % 360)
     if progress:
-        progress(total, total, "Сборка страниц")
+        progress(total, total, L("Сборка страниц"))
     # закладки: явно переданные или перенесённые из исходных файлов
     if toc is None:
         toc = []
@@ -231,7 +232,7 @@ def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: 
     shift = 0
     if toc_page and toc:
         shift = _insert_toc_page(dst, toc)
-        toc = [[1, "Содержание", 0]] + [[l, t, p + shift] for l, t, p in toc]
+        toc = [[1, L("Содержание"), 0]] + [[l, t, p + shift] for l, t, p in toc]
     if toc:
         dst.set_toc([[l, t, p + 1] for l, t, p in toc])
     marked = 0
@@ -288,7 +289,7 @@ def export_images(pages: list[dict], out: str, dpi: int = 200, base: str = "ст
                 pg.get_pixmap(dpi=dpi, alpha=False).save(f)
                 files.append(f)
                 if progress:
-                    progress(i + 1, d.page_count, "Изображения страниц")
+                    progress(i + 1, d.page_count, L("Изображения страниц"))
     return {"files": files}
 
 
@@ -408,7 +409,7 @@ def _insert_toc_page(doc: pymupdf.Document, toc: list, links: bool = True) -> in
         pg = doc.new_page(pno=k, width=w, height=h)
         pg.insert_font(fontname="F0", fontfile=font) if font else None
         if k == 0:
-            pg.insert_text((50, 70), "Содержание", fontsize=22, fontname="F0" if font else "helv")
+            pg.insert_text((50, 70), L("Содержание"), fontsize=22, fontname="F0" if font else "helv")
     for i, (lvl, title, p) in enumerate(toc):
         k, row = divmod(i, per_page)
         pg = doc[k]

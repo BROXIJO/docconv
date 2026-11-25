@@ -5,6 +5,7 @@
 import { icon } from './icons.js';
 import { EditCmd, MultiEditCmd, editId } from './model.js';
 import { $, dialog, field, h, toast } from './ui.js';
+import { tr } from './i18n.js';
 
 export const LINE_K = 1.25, ASC_K = 0.9;
 const NS = 'http://www.w3.org/2000/svg';
@@ -14,6 +15,7 @@ const SCRIPT_FONTS = ['Segoe Script', 'Segoe Print', 'Gabriola', 'Lucida Handwri
 
 export const TOOLS = [
   // [ключ, иконка, подсказка, клавиша]
+  ['hand', 'hand', 'Рука — двигать лист, ничего не выбирая (или удерживать пробел)', 'M'],
   ['select', 'cursor', 'Выбор и перемещение объектов', 'V'],
   ['edittext', 'text-edit', 'Править текст документа', 'E'],
   ['text', 'textbox', 'Добавить текст', 'T'],
@@ -38,15 +40,16 @@ export const TOOLS = [
   ['field', 'field', 'Поле формы', 'F'],
   ['measure', 'ruler', 'Измерение: длина, периметр, площадь (по масштабу листа)', 'D'],
 ];
-const RU_KEYS = { 'М': 'V', 'У': 'E', 'Е': 'T', 'Ш': 'I', 'П': 'G', 'Р': 'H', 'Г': 'U', 'Л': 'K', 'Т': 'N', 'К': 'R', 'Щ': 'O', 'Д': 'L', 'Ф': 'A', 'З': 'P', 'Ц': 'W', 'Ч': 'X', 'А': 'F', 'Ы': 'S', 'С': 'C', 'В': 'D' };
+const RU_KEYS = { 'Ь': 'M', 'М': 'V', 'У': 'E', 'Е': 'T', 'Ш': 'I', 'П': 'G', 'Р': 'H', 'Г': 'U', 'Л': 'K', 'Т': 'N', 'К': 'R', 'Щ': 'O', 'Д': 'L', 'Ф': 'A', 'З': 'P', 'Ц': 'W', 'Ч': 'X', 'А': 'F', 'Ы': 'S', 'С': 'C', 'В': 'D' };
 export const STAMPS = [['СОГЛАСОВАНО', '#12a150'], ['УТВЕРЖДАЮ', '#2f6bff'], ['ОТКЛОНЕНО', '#e5372b'], ['ЧЕРНОВИК', '#7a7f87'], ['КОПИЯ', '#7b3fe4'], ['ПОЛУЧЕНО', '#2f6bff']];
-export const author = () => { try { return localStorage.getItem('author') || 'Пользователь'; } catch { return 'Пользователь'; } };
+export const author = () => { let a = ''; try { a = localStorage.getItem('author') || ''; } catch { /* нет хранилища */ } return !a || a === 'Пользователь' ? tr('Пользователь') : a; };
 const today = () => new Date().toLocaleDateString('ru-RU');
 
 // ====================================================================== измерения (та же формула и запись, что в ядре)
 const num = (v, n = 1) => v.toFixed(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ').replace('.', ',');
-const fmtLen = mm => mm >= 10000 ? `${num(mm / 1000, 3)} м` : `${num(mm)} мм`;
-const fmtArea = mm2 => mm2 >= 1e6 ? `${num(mm2 / 1e6, 3)} м²` : `${num(mm2 / 100, 2)} см²`;
+const U = s => tr(s);                                        // единицы — на языке интерфейса
+const fmtLen = mm => mm >= 10000 ? `${num(mm / 1000, 3)} ${U('м')}` : `${num(mm)} ${U('мм')}`;
+const fmtArea = mm2 => mm2 >= 1e6 ? `${num(mm2 / 1e6, 3)} ${U('м²')}` : `${num(mm2 / 100, 2)} ${U('см²')}`;
 export function measureLabel(kind, pts, scale = 1) {
   const k = 25.4 / 72 * (scale || 1);
   const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -171,9 +174,29 @@ export function ensureMetrics(e) {
     .catch(() => {});
 }
 export function metricsReady(e) { return !!metrics.get(mkey(e)); }
+/** Знаки вне таблицы шрифта (иероглифы, тайский, символы…): ширины — из ядра, по тому же запасному шрифту,
+ *  которым знак будет набран в PDF; после ответа раскладка перерисовывается. */
+function moreGlyphs(e, m, chars) {
+  m.asked ||= new Set();
+  const need = [...new Set(chars)].filter(c => !m.asked.has(c));
+  if (!need.length || !window.host) return;
+  need.forEach(c => m.asked.add(c));
+  window.host.core('glyph_advances', { family: e.font || 'Arial', bold: !!e.bold, italic: !!e.italic, chars: need.join('') })
+    .then(r => { for (const [cp, a] of Object.entries(r.adv)) m.adv.set(+cp, a); metricsListener?.(); })
+    .catch(() => {});
+}
 export function textWidth(text, e, size = e.size) {
   const m = metrics.get(mkey(e));
-  if (m) { let w = 0; for (const ch of text) w += m.adv.get(ch.codePointAt(0)) ?? m.def; return w * size; }
+  if (m) {
+    let w = 0, miss = '';
+    for (const ch of text) {
+      const a = m.adv.get(ch.codePointAt(0));
+      if (a === undefined) { miss += ch; measureCtx.font = fontCss(e, 1000); w += measureCtx.measureText(ch).width / 1000; }   // пока не пришло из ядра
+      else w += a;
+    }
+    if (miss) moreGlyphs(e, m, miss);
+    return w * size;
+  }
   ensureMetrics(e);
   measureCtx.font = fontCss(e, 1000); measureCtx.fontKerning = 'none';
   return measureCtx.measureText(text).width * size / 1000;
@@ -481,6 +504,14 @@ export class Editor {
     v.addEventListener('pointerup', e => this.onUp(e));
     v.addEventListener('dblclick', e => this.onDbl(e));
     v.addEventListener('contextmenu', e => this.onContext(e));
+    // пробел (удерживать) — временная «рука», как в Acrobat и графических редакторах
+    addEventListener('keydown', e => {
+      if (e.code !== 'Space' || e.ctrlKey || e.altKey || e.target.closest?.('input, textarea, select, [contenteditable], .modal-back, .cmdk-back')) return;
+      e.preventDefault();
+      if (!this.spaceDown) { this.spaceDown = true; document.body.classList.add('space-pan'); }
+    });
+    addEventListener('keyup', e => { if (e.code === 'Space' && this.spaceDown) { this.spaceDown = false; document.body.classList.remove('space-pan'); } });
+    addEventListener('blur', () => { this.spaceDown = false; document.body.classList.remove('space-pan'); });
     window.host.core('fonts_available', { families: [...FONTS, ...SCRIPT_FONTS] }).then(r => {
       this.fonts = FONTS.filter(f => r[f]); this.scriptFonts = SCRIPT_FONTS.filter(f => r[f]);
     }).catch(() => { this.scriptFonts = SCRIPT_FONTS; });
@@ -513,7 +544,8 @@ export class Editor {
     this.syncProps();
     if (NEEDS_OBJECTS.includes(t)) this.loadVisibleObjects();
     this.app.viewer.render();
-    const tip = { edittext: 'Щёлкните по строке текста, чтобы изменить её. Enter — готово, Esc — отмена.', text: 'Щёлкните на странице или растяните рамку для текста.',
+    const tip = { hand: 'Рука: перетаскивайте лист мышью — ничего не выбирается. V — вернуться к выбору.', select: 'Выбор: щёлкните объект, чтобы выделить; перетаскивайте, чтобы переместить. Пробел — временно рука.',
+      edittext: 'Щёлкните по строке текста, чтобы изменить её. Enter — готово, Esc — отмена.', text: 'Щёлкните на странице или растяните рамку для текста.',
       highlight: 'Протяните по тексту, чтобы выделить его.', underline: 'Протяните по тексту.', strike: 'Протяните по тексту.', ink: 'Рисуйте мышью или пером. Esc — закончить.',
       note: 'Щёлкните, где поставить заметку.', whiteout: 'Растяните прямоугольник поверх того, что нужно закрасить.',
       redact: 'Протяните по тексту или растяните рамку над областью. При сохранении всё под ней удалится из файла безвозвратно.',
@@ -572,7 +604,9 @@ export class Editor {
       for (const hh of hits) for (const q of hh.rects) g.append(s('rect', { x: q[0] - 0.8, y: q[1] - 0.6, width: q[2] - q[0] + 1.6, height: q[3] - q[1] + 1.2, rx: 1.2, class: `shit${hh === search.current ? ' cur' : ''}` }));
       svg.append(g);
     }
-    if (objs) svg.append(this.objectLayer(page, objs, edits));
+    // объекты документа (картинки, строки) — под правками: щелчок по вашему объекту выделяет его, а не
+    // картинку документа под ним (раньше подсвечивалось одно, а выбиралось другое)
+    if (objs) svg.insertBefore(this.objectLayer(page, objs, edits), layer);
     if (this.sel?.uid === page.uid) { const e = edits.find(x => x.id === this.sel.id); if (e) svg.append(this.selectionUi(e, k)); }
     svg.append(s('g', { class: 'draft' }));
     this.marksLayer(n, page, o);
@@ -663,7 +697,7 @@ export class Editor {
       for (const e of edits) if (e.type === 'textedit') g.append(s('rect', { class: 'span-hit edited', 'data-edit': e.id, x: e.rect[0] - 1, y: e.rect[1] - 0.5, width: Math.max(e.rect[2] - e.rect[0], textWidth(e.text, e)) + 2, height: e.rect[3] - e.rect[1] + 1 }));
     } else if (this.tool === 'select') {
       const gone = new Set(edits.filter(e => e.type === 'imgedit').map(e => e.xref));
-      for (const im of objs.images) if (!gone.has(im.xref) && (im.bbox[2] - im.bbox[0]) * (im.bbox[3] - im.bbox[1]) < page.w * page.h * 0.9)
+      for (const im of objs.images) if (!gone.has(im.xref) && (im.bbox[2] - im.bbox[0]) * (im.bbox[3] - im.bbox[1]) < page.w * page.h * 0.5)   // крупные (рамка, фон скана) — только через меню
         g.append(s('rect', { class: 'obj-hit', 'data-xref': im.xref, x: im.bbox[0], y: im.bbox[1], width: im.bbox[2] - im.bbox[0], height: im.bbox[3] - im.bbox[1] }));
     }
     return g;
@@ -782,6 +816,7 @@ export class Editor {
 
   // ------------------------------------------------------------ мышь
   onDown(ev) {
+    if ((ev.button === 0 && (this.tool === 'hand' || this.spaceDown)) || ev.button === 1) return this.startPan(ev);   // рука / средняя кнопка
     if (ev.button !== 0) return;
     if (ev.target.closest('.text-editor, .note-editor, .forms')) return;     // поля ввода формы работают сами
     const hp = this.hitPage(ev);
@@ -820,7 +855,7 @@ export class Editor {
     }
     if (t === 'stamp') {
       const df = this.defaults.stamp;
-      this.add(page.uid, { id: editId(), type: 'stamp', rect: [x - 80, y - 28, x + 80, y + 28], text: df.text, color: df.color, date: df.withDate ? today() : '' });
+      this.add(page.uid, { id: editId(), type: 'stamp', rect: [x - 80, y - 28, x + 80, y + 28], text: tr(df.text), color: df.color, date: df.withDate ? today() : '' });
       ev.preventDefault();
       return;
     }
@@ -850,7 +885,16 @@ export class Editor {
     if (t === 'ink') return start('ink', { path: [[x, y]] });
     if (['text', 'rect', 'ellipse', 'line', 'arrow', 'whiteout', 'field'].includes(t)) return start('shape');
   }
+  // ------------------------------------------------------------ рука: перетаскивание листа
+  startPan(ev) {
+    const v = this.app.viewer.el;
+    this.pan = { x: ev.clientX, y: ev.clientY, l: v.scrollLeft, t: v.scrollTop, id: ev.pointerId };
+    v.setPointerCapture(ev.pointerId);
+    document.body.classList.add('panning');
+    ev.preventDefault();
+  }
   onMove(ev) {
+    if (this.pan) { const v = this.app.viewer.el; v.scrollLeft = this.pan.l - (ev.clientX - this.pan.x); v.scrollTop = this.pan.t - (ev.clientY - this.pan.y); return; }
     if (this.poly && !this.drag) { const p = this.poly; const [x, y] = this.toPage(p.n, p.page, ev.clientX, ev.clientY); this.drawPoly(x, y); return; }
     const d = this.drag;
     if (!d) return;
@@ -917,6 +961,7 @@ export class Editor {
     }
   }
   onUp(ev) {
+    if (this.pan) { try { this.app.viewer.el.releasePointerCapture(this.pan.id); } catch {} this.pan = null; document.body.classList.remove('panning'); return; }
     const d = this.drag;
     if (!d) return;
     this.drag = null;
@@ -1370,8 +1415,8 @@ export class Editor {
   }
 
   stampProps(v, set, isEdit) {
-    const grid = h('div', { class: 'stamp-grid' }, ...STAMPS.map(([t, c]) => h('button', { class: `stamp-btn ${v.text === t ? 'on' : ''}`, style: `color:${c};border-color:${c}`, onclick: () => set({ text: t, color: c }) }, t)));
-    const custom = h('input', { type: 'text', value: STAMPS.some(([t]) => t === v.text) ? '' : v.text || '', placeholder: 'Свой текст штампа', onchange: ev => { const t = ev.target.value.trim().toUpperCase(); if (t) set({ text: t }); } });
+    const grid = h('div', { class: 'stamp-grid' }, ...STAMPS.map(([t, c]) => h('button', { class: `stamp-btn ${v.text === t || v.text === tr(t) ? 'on' : ''}`, style: `color:${c};border-color:${c}`, onclick: () => set({ text: tr(t), color: c }) }, t)));
+    const custom = h('input', { type: 'text', value: STAMPS.some(([t]) => t === v.text || tr(t) === v.text) ? '' : v.text || '', placeholder: 'Свой текст штампа', onchange: ev => { const t = ev.target.value.trim().toUpperCase(); if (t) set({ text: t }); } });
     const dateOn = isEdit ? !!v.date : v.withDate !== false;
     const date = h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: dateOn || null, onchange: ev => set(isEdit ? { date: ev.target.checked ? today() : '' } : { withDate: ev.target.checked }) }), 'с датой');
     return [grid, custom, date, isEdit ? null : h('p', { class: 'hint' }, 'Щёлкните на странице, куда поставить штамп.')];
@@ -1447,7 +1492,7 @@ export class Editor {
     this.tool = kind; this.syncPalette();
     if (kind === 'stamp') {
       const df = this.defaults.stamp;
-      this.add(uid, { id: editId(), type: 'stamp', rect: [x - 80, y - 28, x + 80, y + 28], text: df.text, color: df.color, date: df.withDate ? today() : '' });
+      this.add(uid, { id: editId(), type: 'stamp', rect: [x - 80, y - 28, x + 80, y + 28], text: tr(df.text), color: df.color, date: df.withDate ? today() : '' });
     } else if (kind === 'note') {
       const e = { id: editId(), type: 'note', rect: [x - 4, y - 18, x + 16, y + 2], text: '', ...this.defaults.note };
       this.noteEditor(uid, null, e);

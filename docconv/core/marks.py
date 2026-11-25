@@ -22,7 +22,7 @@ from typing import Optional
 
 import pymupdf
 
-from .edits import _font_obj, _rgb, font_file, use_font
+from .edits import _font_obj, _rgb, font_file, insert_runs, text_width
 
 MM = 72 / 25.4
 
@@ -65,7 +65,7 @@ def layout(marks: dict, w: float, h: float, ctx: dict) -> list[dict]:
             if not tpl:
                 continue
             text = _fill(tpl, ctx)
-            tw = f.text_length(text, fontsize=size)
+            tw = text_width(text, path, size)
             x = margin if slot == "left" else (w - tw) / 2 if slot == "center" else w - margin - tw
             items.append({"text": text, "x": x, "y": base, "size": size, "path": path, "color": color, "opacity": 1.0,
                           "angle": 0, "kind": key})
@@ -78,8 +78,8 @@ def layout(marks: dict, w: float, h: float, ctx: dict) -> list[dict]:
         size_w = float(wm.get("size") or 0)
         if size_w <= 0:                                           # по умолчанию — на 70 % диагонали/ширины
             span = math.hypot(w, h) if abs(angle) > 1 else w
-            size_w = min(span * 0.7 / max(1e-6, wf.text_length(text, fontsize=1)), h * 0.25)
-        tw = wf.text_length(text, fontsize=size_w)
+            size_w = min(span * 0.7 / max(1e-6, text_width(text, wpath, 1)), h * 0.25)
+        tw = text_width(text, wpath, size_w)
         cx, cy = w / 2, h / 2
         items.append({"text": text, "x": cx - tw / 2, "y": cy + size_w * 0.35, "size": round(size_w, 2), "path": wpath,
                       "color": wm.get("color") or "#c0392b", "opacity": float(wm.get("opacity", 0.18)),
@@ -116,10 +116,9 @@ def apply_marks(doc: pymupdf.Document, marks: dict, title: str = "", first: int 
         for it in items:
             # insert_text с rotate=поворот страницы пишет текст «прямо» для читателя; morph — наклон знака
             morph = (pt(it["cx"], it["cy"]), pymupdf.Matrix(it["angle"])) if it["angle"] else None
-            fp = use_font(it["path"])
-            page.insert_text(pt(it["x"], it["y"]), it["text"], fontsize=it["size"], fontname=_fname(fp),
-                             fontfile=fp, color=_rgb(it["color"]), fill_opacity=it["opacity"],
-                             rotate=page.rotation, morph=morph, overlay=not it.get("behind"))
+            # по отрезкам: знаки, которых нет в шрифте (иероглифы и т. п.), — запасным шрифтом
+            insert_runs(page, pt, it["x"], it["y"], it["text"], it["path"], it["size"], _rgb(it["color"]), it["opacity"],
+                        _fname, morph=morph, overlay=not it.get("behind"))
         done += 1
     return done
 
