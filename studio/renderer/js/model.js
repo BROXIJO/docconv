@@ -91,6 +91,13 @@ export class MultiEditCmd {
   undo() { this.set(this.prev); }
 }
 
+/** Видимость и блокировка слоёв (OCG) документа: {имя: {on, locked}}. */
+export class LayersCmd {
+  constructor(doc, layers, label) { this.doc = doc; this.next = layers; this.prev = doc.layers || null; this.label = label; this.toast = false; }
+  do() { this.doc.layers = this.next; }
+  undo() { this.doc.layers = this.prev; }
+}
+
 /** Оформление документа при сохранении (водяной знак, колонтитулы, номера, Bates). */
 export class MarksCmd {
   constructor(doc, marks, label) { this.doc = doc; this.next = marks; this.prev = doc.marks || null; this.label = label; }

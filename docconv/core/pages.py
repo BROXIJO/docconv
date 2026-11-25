@@ -130,7 +130,7 @@ def _font() -> Optional[str]:
 
 def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: bool = False,
              progress: Progress = None, linearize: bool = False, marks: Optional[dict] = None,
-             sanitize: Optional[dict] = None, title: str = "") -> dict:
+             sanitize: Optional[dict] = None, title: str = "", layers: Optional[dict] = None) -> dict:
     """Собирает PDF из ссылок на страницы. Закладки исходных файлов переносятся на новые номера.
     marks — оформление (водяной знак, колонтитулы, номера, Bates; см. marks.py);
     sanitize — удаление скрытых данных: {"metadata", "attachments", "javascript"} (bool)."""
@@ -208,6 +208,9 @@ def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: 
                     redacted.append((k, info))
             if progress and k % 50 == 0:
                 progress(k, total, "Применение правок")
+    if layers:                                        # видимость и блокировка слоёв (OCG) по именам
+        from .extra import apply_layers
+        apply_layers(dst, layers)
     for k, pg_ in enumerate(pages):
         rot = int(pg_.get("rotate", 0)) % 360
         if rot:

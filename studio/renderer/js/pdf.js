@@ -78,6 +78,22 @@ export function pause() { renderState.paused = true; }
 
 const pending = new Map();      // key → promise (одна отрисовка на ключ)
 
+// Слои (OCG): видимость по имени слоя для файла и «подсветка» одного слоя (остальные бледнее).
+const layerView = new Map();    // путь → {state: {имя: bool}, highlight: имя|null, key}
+export function setLayerView(src, state, highlight = null) {
+  if (!state && !highlight) { layerView.delete(src); return; }
+  layerView.set(src, { state: state || {}, highlight, key: JSON.stringify([state, highlight]) });
+}
+export const layerKey = src => layerView.get(src)?.key || '';
+async function occFor(pdf, lv, only = null) {
+  const occ = await pdf.getOptionalContentConfig();
+  for (const [id, g] of [...occ]) {                     // pdf.js 6: конфигурация перебирается как [id, группа]
+    const vis = only ? g.name === only : (lv.state[g.name] ?? g.visible ?? true);
+    occ.setVisibility(id, vis, false);
+  }
+  return occ;
+}
+
 /**
  * Изображение страницы шириной targetW CSS-пикселей (с учётом devicePixelRatio).
  * Возвращает ImageBitmap; повторные запросы — из кэша.
@@ -85,7 +101,7 @@ const pending = new Map();      // key → promise (одна отрисовка 
 export function renderPage(page, targetW, prio = 0, isCancelled = () => false) {
   const dpr = window.devicePixelRatio || 1;
   const bucket = Math.ceil(targetW * dpr / 32) * 32;            // шаг 32 px — меньше повторных отрисовок при масштабе
-  const key = page.kind === 'pdf' ? `${page.src}|${page.index}|${page.rotate}|${bucket}` : `${page.kind}|${page.w}x${page.h}|${page.rotate}|${page.title || ''}|${bucket}`;
+  const key = page.kind === 'pdf' ? `${page.src}|${page.index}|${page.rotate}|${bucket}|${layerKey(page.src)}` : `${page.kind}|${page.w}x${page.h}|${page.rotate}|${page.title || ''}|${bucket}`;
   const hit = cache.get(key);
   if (hit) return Promise.resolve(hit.v);
   if (pending.has(key)) return pending.get(key);
@@ -108,7 +124,7 @@ export function renderPage(page, targetW, prio = 0, isCancelled = () => false) {
 export function cached(page, targetW) {
   const dpr = window.devicePixelRatio || 1;
   const bucket = Math.ceil(targetW * dpr / 32) * 32;
-  const key = page.kind === 'pdf' ? `${page.src}|${page.index}|${page.rotate}|${bucket}` : `${page.kind}|${page.w}x${page.h}|${page.rotate}|${page.title || ''}|${bucket}`;
+  const key = page.kind === 'pdf' ? `${page.src}|${page.index}|${page.rotate}|${bucket}|${layerKey(page.src)}` : `${page.kind}|${page.w}x${page.h}|${page.rotate}|${page.title || ''}|${bucket}`;
   return cache.get(key)?.v || null;
 }
 
@@ -121,7 +137,18 @@ async function drawPdf(page, pxW) {
   const canvas = new OffscreenCanvas(Math.max(1, Math.round(vp.width)), Math.max(1, Math.round(vp.height)));
   const ctx = canvas.getContext('2d', { alpha: false });
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  await pg.render({ canvasContext: ctx, canvas, viewport: vp, background: '#ffffff' }).promise;
+  const lv = layerView.get(page.src);
+  if (!lv) await pg.render({ canvasContext: ctx, canvas, viewport: vp, background: '#ffffff' }).promise;
+  else if (!lv.highlight) await pg.render({ canvasContext: ctx, canvas, viewport: vp, background: '#ffffff', optionalContentConfigPromise: occFor(pdf, lv) }).promise;
+  else {
+    // подсветка слоя: всё бледно, выбранный слой — поверх в полную силу
+    const tmp = new OffscreenCanvas(canvas.width, canvas.height), tctx = tmp.getContext('2d');
+    await pg.render({ canvasContext: tctx, canvas: tmp, viewport: vp, optionalContentConfigPromise: occFor(pdf, lv) }).promise;
+    ctx.globalAlpha = 0.2; ctx.drawImage(tmp, 0, 0); ctx.globalAlpha = 1;
+    const top = new OffscreenCanvas(canvas.width, canvas.height), topx = top.getContext('2d');
+    await pg.render({ canvasContext: topx, canvas: top, viewport: vp, background: 'rgba(0,0,0,0)', optionalContentConfigPromise: occFor(pdf, lv, lv.highlight) }).promise;
+    ctx.drawImage(top, 0, 0);
+  }
   pg.cleanup();
   return canvas.transferToImageBitmap();
 }

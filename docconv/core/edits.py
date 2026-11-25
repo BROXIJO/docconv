@@ -266,7 +266,7 @@ def apply_edits(page: pymupdf.Page, edits: list[dict]) -> dict:
     doc = page.parent
     texted = [e for e in edits if e["type"] == "textedit"]
     imged = [e for e in edits if e["type"] == "imgedit"            # «перенос на то же место» — ничего не делать
-             and not (e.get("rect") and max(abs(a - b) for a, b in zip(e["rect"], e["from"])) < 0.01)]
+             and (e.get("data") or not (e.get("rect") and max(abs(a - b) for a, b in zip(e["rect"], e["from"])) < 0.01))]
 
     # 1) удаление исходного: заменяемый текст (графика и картинки не трогаются) …
     if texted:
@@ -284,7 +284,8 @@ def apply_edits(page: pymupdf.Page, edits: list[dict]) -> dict:
         for e in imged:
             if e.get("rect"):
                 try:
-                    moved.append((e, _xref_pixmap(doc, int(e["xref"]))))
+                    # изменённое изображение (поворот, кадрирование, замена) — новые данные, иначе — исходное
+                    moved.append((e, {"stream": _image_bytes(e["data"])} if e.get("data") else _xref_pixmap(doc, int(e["xref"]))))
                 except Exception:
                     moved.append((e, None))
             x0, y0, x1, y1 = e["from"]
@@ -379,6 +380,12 @@ def apply_edits(page: pymupdf.Page, edits: list[dict]) -> dict:
             a.set_colors(stroke=_rgb(e.get("color"), (1, 0.8, 0.1)))
         a.set_info(title=e.get("author") or "DocConv Studio", content=e.get("text", "") if t != "note" else e.get("text", ""))
         a.update(opacity=op if op < 1 else None)
+        if t == "note" and e.get("replies"):
+            from .extra import add_replies
+            add_replies(page, a, e)
+    if any(e["type"] in ("stamp", "callout", "measure") for e in edits):
+        from .extra import apply_extra
+        apply_extra(page, edits, pt, rect, hidden)
 
     # 5) формы: значения существующих полей и новые поля
     if any(e["type"] in ("formval", "field") for e in edits):

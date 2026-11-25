@@ -3,7 +3,7 @@
 // Координаты правок — пункты PDF видимой страницы исходного файла (верх-лево), поворот редактора
 // применяется к слою целиком. Раскладка текста совпадает с ядром (docconv/core/edits.py).
 import { icon } from './icons.js';
-import { EditCmd, editId } from './model.js';
+import { EditCmd, MultiEditCmd, editId } from './model.js';
 import { $, dialog, field, h, toast } from './ui.js';
 
 export const LINE_K = 1.25, ASC_K = 0.9;
@@ -23,7 +23,9 @@ export const TOOLS = [
   ['highlight', 'highlight', 'Выделить текст маркером', 'H'],
   ['underline', 'underline', 'Подчеркнуть текст', 'U'],
   ['strike', 'strike', 'Зачеркнуть текст', 'K'],
-  ['note', 'note', 'Заметка', 'N'],
+  ['note', 'note', 'Заметка (обсуждение)', 'N'],
+  ['stamp', 'stamp-s', 'Штамп «Согласовано», «Отклонено»…', 'S'],
+  ['callout', 'callout', 'Выноска', 'C'],
   null,
   ['rect', 'rect', 'Прямоугольник', 'R'],
   ['ellipse', 'ellipse', 'Эллипс', 'O'],
@@ -34,15 +36,35 @@ export const TOOLS = [
   null,
   ['redact', 'redact', 'Скрыть данные — безвозвратно удалить при сохранении', 'X'],
   ['field', 'field', 'Поле формы', 'F'],
+  ['measure', 'ruler', 'Измерение: длина, периметр, площадь (по масштабу листа)', 'D'],
 ];
-const RU_KEYS = { 'М': 'V', 'У': 'E', 'Е': 'T', 'Ш': 'I', 'П': 'G', 'Р': 'H', 'Г': 'U', 'Л': 'K', 'Т': 'N', 'К': 'R', 'Щ': 'O', 'Д': 'L', 'Ф': 'A', 'З': 'P', 'Ц': 'W', 'Ч': 'X', 'А': 'F' };
+const RU_KEYS = { 'М': 'V', 'У': 'E', 'Е': 'T', 'Ш': 'I', 'П': 'G', 'Р': 'H', 'Г': 'U', 'Л': 'K', 'Т': 'N', 'К': 'R', 'Щ': 'O', 'Д': 'L', 'Ф': 'A', 'З': 'P', 'Ц': 'W', 'Ч': 'X', 'А': 'F', 'Ы': 'S', 'С': 'C', 'В': 'D' };
+export const STAMPS = [['СОГЛАСОВАНО', '#12a150'], ['УТВЕРЖДАЮ', '#2f6bff'], ['ОТКЛОНЕНО', '#e5372b'], ['ЧЕРНОВИК', '#7a7f87'], ['КОПИЯ', '#7b3fe4'], ['ПОЛУЧЕНО', '#2f6bff']];
+export const author = () => { try { return localStorage.getItem('author') || 'Пользователь'; } catch { return 'Пользователь'; } };
+const today = () => new Date().toLocaleDateString('ru-RU');
+
+// ====================================================================== измерения (та же формула и запись, что в ядре)
+const num = (v, n = 1) => v.toFixed(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ').replace('.', ',');
+const fmtLen = mm => mm >= 10000 ? `${num(mm / 1000, 3)} м` : `${num(mm)} мм`;
+const fmtArea = mm2 => mm2 >= 1e6 ? `${num(mm2 / 1e6, 3)} м²` : `${num(mm2 / 100, 2)} см²`;
+export function measureLabel(kind, pts, scale = 1) {
+  const k = 25.4 / 72 * (scale || 1);
+  const d = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  if (kind === 'distance') return fmtLen(d(pts[0], pts[1]) * k);
+  let per = 0, area = 0;
+  for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; per += d(a, b); area += a[0] * b[1] - b[0] * a[1]; }
+  per *= k;
+  if (kind === 'perimeter') return `P = ${fmtLen(per)}`;
+  return `S = ${fmtArea(Math.abs(area) / 2 * k * k)}; P = ${fmtLen(per)}`;
+}
 const STICKY = new Set(['ink', 'highlight', 'underline', 'strike', 'edittext', 'redact']);   // инструмент остаётся после действия
 const LABELS = { text: 'Текст', textedit: 'Правка текста', image: 'Изображение', imgedit: 'Изображение документа', whiteout: 'Замазка', rect: 'Прямоугольник',
   ellipse: 'Эллипс', line: 'Линия', arrow: 'Стрелка', ink: 'Рисунок', highlight: 'Выделение', underline: 'Подчёркивание', strike: 'Зачёркивание', note: 'Заметка',
-  redact: 'Сокрытие', field: 'Поле формы', formval: 'Значение поля', ocr: 'Текстовый слой OCR' };
+  redact: 'Сокрытие', field: 'Поле формы', formval: 'Значение поля', ocr: 'Текстовый слой OCR', stamp: 'Штамп', callout: 'Выноска', measure: 'Измерение' };
 export const FIELD_TYPES = [['text', 'Текст'], ['date', 'Дата'], ['check', 'Флажок'], ['combo', 'Список'], ['signature', 'Подпись']];
 const FIELD_SIZE = { text: [170, 18], date: [90, 18], check: [12, 12], combo: [150, 18], signature: [170, 50] };
-const NEEDS_OBJECTS = ['edittext', 'select', 'highlight', 'underline', 'strike', 'redact'];
+const ANNOTS = new Set(['note', 'stamp', 'callout', 'measure', 'rect', 'ellipse', 'line', 'arrow', 'ink', 'highlight', 'underline', 'strike']);
+const NEEDS_OBJECTS =['edittext', 'select', 'highlight', 'underline', 'strike', 'redact'];
 const DEFAULTS = {
   text: { font: 'Arial', size: 12, color: '#141a23', bold: false, italic: false, align: 0, opacity: 1 },
   textedit: {},
@@ -59,6 +81,9 @@ const DEFAULTS = {
   image: { opacity: 1 },
   redact: { fill: '#000000' },
   field: { ftype: 'text', size: 0, required: false, multiline: false },
+  stamp: { text: 'СОГЛАСОВАНО', color: '#12a150', withDate: true },
+  callout: { color: '#e5372b', size: 10 },
+  measure: { kind: 'distance', color: '#2f6bff' },
 };
 const PROPS = {   // какие свойства показывать
   text: ['color', 'font', 'size', 'style', 'align', 'opacity'], textedit: ['color', 'font', 'size', 'style'],
@@ -66,6 +91,7 @@ const PROPS = {   // какие свойства показывать
   line: ['stroke', 'width', 'opacity'], arrow: ['stroke', 'width', 'opacity'], ink: ['stroke', 'width', 'opacity'],
   highlight: ['color', 'opacity'], underline: ['color', 'opacity'], strike: ['color', 'opacity'], note: ['color'],
   whiteout: ['fill'], image: ['opacity'], imgedit: [], redact: ['fill'], field: ['field'],
+  stamp: ['stamp'], callout: ['color'], measure: ['measure'],
 };
 
 // ====================================================================== геометрия
@@ -77,6 +103,7 @@ export function rotMatrix(page) {
 }
 const norm = r => [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])];
 export function bbox(e) {
+  if (e.type === 'callout') { const r = norm(e.rect), p = e.point; return [Math.min(r[0], p[0]), Math.min(r[1], p[1]), Math.max(r[2], p[0]), Math.max(r[3], p[1])]; }
   if (e.rect && e.type !== 'imgedit') return e.type === 'note' ? [e.rect[0], e.rect[1], e.rect[0] + 20, e.rect[1] + 20] : norm(e.rect);
   if (e.type === 'imgedit') return e.rect ? norm(e.rect) : norm(e.from);
   const pts = e.points || e.paths?.flat() || e.rects?.flatMap(r => [[r[0], r[1]], [r[2], r[3]]]) || [];
@@ -90,13 +117,21 @@ function moved(e, dx, dy) {
   if (e.type === 'imgedit') { if (e.rect) o.rect = r(e.rect); return o; }
   if (e.rect) o.rect = r(e.rect);
   if (e.origin) o.origin = p(e.origin);
+  if (e.point) o.point = p(e.point);
   if (e.points) o.points = e.points.map(p);
   if (e.paths) o.paths = e.paths.map(path => path.map(p));
   if (e.rects) o.rects = e.rects.map(r);
   return o;
 }
 function resized(e, handle, x, y, keepRatio) {
-  if (e.type === 'line' || e.type === 'arrow') {
+  if (e.type === 'callout') {                          // выноска: остриё или рамка текста
+    if (handle === 'pt') return { ...e, point: [x, y] };
+    let [x0, y0, x1, y1] = norm(e.rect);
+    if (handle.includes('w')) x0 = Math.min(x, x1 - 20); if (handle.includes('e')) x1 = Math.max(x, x0 + 20);
+    if (handle.includes('n')) y0 = Math.min(y, y1 - 10); if (handle.includes('s')) y1 = Math.max(y, y0 + 10);
+    return { ...e, rect: [x0, y0, x1, y1] };
+  }
+  if (e.type === 'line' || e.type === 'arrow' || (e.type === 'measure' && e.kind === 'distance')) {
     const pts = e.points.map(p => p.slice()); pts[handle === 'p0' ? 0 : 1] = [x, y];
     return { ...e, points: pts };
   }
@@ -273,7 +308,47 @@ export function svgEdit(e, opts = {}) {
       const [x, y] = e.rect;
       g.append(s('path', { d: `M${x + 2},${y + 1}h16a2,2 0 0 1 2,2v10a2,2 0 0 1 -2,2h-8l-5,4v-4h-3a2,2 0 0 1 -2,-2v-10a2,2 0 0 1 2,-2z`, fill: e.color || '#ffc400', stroke: '#8a6a00', 'stroke-width': 0.8 }),
         s('path', { d: `M${x + 5},${y + 6}h10M${x + 5},${y + 10}h7`, stroke: '#5a4500', 'stroke-width': 1.1 }),
-        s('title', {}, document.createTextNode(e.text || 'Заметка')));
+        s('title', {}, document.createTextNode([e.text || 'Заметка', ...(e.replies || []).map(r => `${r.author}: ${r.text}`)].join('\n'))));
+      if (e.replies?.length) g.append(s('circle', { cx: x + 19, cy: y + 2, r: 5, class: 'note-count' }), s('text', { x: x + 19, y: y + 4.3, class: 'note-count-t', 'text-anchor': 'middle' }, document.createTextNode(String(e.replies.length))));
+      break;
+    }
+    case 'stamp': {                                  // тот же рисунок, что в ядре (extra.stamp_pixmap)
+      const [x0, y0, x1, y1] = r, w = x1 - x0, hh = y1 - y0, bw = Math.max(1.2, Math.min(w, hh) * 0.045), col = e.color || '#12a150';
+      const rad = Math.min(w, hh) * 0.12;
+      g.append(s('rect', { x: x0 + bw, y: y0 + bw, width: w - 2 * bw, height: hh - 2 * bw, rx: rad, fill: 'none', stroke: col, 'stroke-width': bw }),
+        s('rect', { x: x0 + bw * 2.6, y: y0 + bw * 2.6, width: w - bw * 5.2, height: hh - bw * 5.2, rx: rad * 0.8, fill: 'none', stroke: col, 'stroke-width': bw * 0.45 }));
+      const f = { font: 'Arial', bold: true }, t = e.text || '', date = e.date || '';
+      const size = Math.min(hh * (date ? 0.46 : 0.56), (w - bw * 8) / Math.max(1e-6, textWidth(t, f, 1)));
+      const y = y0 + hh / 2 + size * 0.36 - (date ? hh * 0.1 : 0);
+      g.append(s('text', { x: x0 + (w - textWidth(t, f, size)) / 2, y, fill: col, style: `font:${fontCss(f, size)}` }, document.createTextNode(t)));
+      if (date) {
+        const fr = { font: 'Arial' }, ds = Math.min(hh * 0.18, (w - bw * 8) / Math.max(1e-6, textWidth(date, fr, 1)));
+        g.append(s('text', { x: x0 + (w - textWidth(date, fr, ds)) / 2, y: y1 - bw * 4, fill: col, style: `font:${fontCss(fr, ds)}` }, document.createTextNode(date)));
+      }
+      break;
+    }
+    case 'callout': {
+      const [x0, y0, x1, y1] = r, col = e.color || '#e5372b', [px, py] = e.point, size = e.size || 10;
+      const kx = Math.abs(px - x0) < Math.abs(px - x1) ? x0 : x1, ky = (y0 + y1) / 2;
+      const ang = Math.atan2(py - ky, px - kx), al = 7;
+      g.append(s('line', { x1: kx, y1: ky, x2: px, y2: py, stroke: col, 'stroke-width': 1 }),
+        s('polyline', { points: `${px - al * Math.cos(ang - 0.45)},${py - al * Math.sin(ang - 0.45)} ${px},${py} ${px - al * Math.cos(ang + 0.45)},${py - al * Math.sin(ang + 0.45)}`, fill: 'none', stroke: col, 'stroke-width': 1 }),
+        s('rect', { x: x0, y: y0, width: x1 - x0, height: y1 - y0, fill: '#fff', stroke: col, 'stroke-width': 1 }));
+      (e.text || '').split('\n').forEach((ln, i) => g.append(s('text', { x: x0 + 3, y: y0 + 3 + size * (0.9 + i * 1.2), fill: col, style: `font:${size}px Arial;white-space:pre` }, document.createTextNode(ln))));
+      break;
+    }
+    case 'measure': {
+      const col = e.color || '#2f6bff', pts = e.points, label = measureLabel(e.kind, pts, e.scale || 1);
+      if (e.kind === 'distance') {
+        const [[ax, ay], [bx, by]] = pts, ang = Math.atan2(by - ay, bx - ax), t = 4;
+        const tick = (x, y) => `M${x - t * Math.sin(ang)},${y + t * Math.cos(ang)}L${x + t * Math.sin(ang)},${y - t * Math.cos(ang)}`;
+        g.append(s('path', { d: `M${ax},${ay}L${bx},${by}${tick(ax, ay)}${tick(bx, by)}`, stroke: col, 'stroke-width': 1, fill: 'none' }));
+      } else g.append(s('polygon', { points: pts.map(p => p.join(',')).join(' '), stroke: col, 'stroke-width': 1, fill: col, 'fill-opacity': 0.15 }));
+      const cx = e.kind === 'distance' ? (pts[0][0] + pts[1][0]) / 2 : pts.reduce((a, p) => a + p[0], 0) / pts.length;
+      const cy = e.kind === 'distance' ? (pts[0][1] + pts[1][1]) / 2 : pts.reduce((a, p) => a + p[1], 0) / pts.length;
+      const fs = e.size || 9, tw = textWidth(label, { font: 'Arial' }, fs);
+      g.append(s('rect', { x: cx - tw / 2 - 3, y: cy - fs - 4, width: tw + 6, height: fs + 2, fill: '#fff', 'fill-opacity': 0.9, rx: 1.5 }),
+        s('text', { x: cx - tw / 2, y: cy - 4.5, fill: col, class: 'measure-label', style: `font:${fs}px Arial` }, document.createTextNode(label)));
       break;
     }
     case 'redact':                                   // помечено к сокрытию: удаляется при сохранении
@@ -335,6 +410,11 @@ export function paintEdits(ctx, page, scale, onImage) {
       case 'underline': case 'strike': for (const q of e.rects) { const y = e.type === 'underline' ? q[3] - (q[3] - q[1]) * 0.07 : (q[1] + q[3]) / 2; strokeOf(e.color, Math.max(0.8, (q[3] - q[1]) * 0.07)); ctx.beginPath(); ctx.moveTo(q[0], y); ctx.lineTo(q[2], y); ctx.stroke(); } break;
       case 'note': ctx.fillStyle = e.color || '#ffc400'; ctx.fillRect(e.rect[0] + 1, e.rect[1] + 1, 18, 14); break;
       case 'redact': ctx.fillStyle = e.fill || '#000'; for (const q of e.rects || [e.rect]) { const [a, b, c, d] = norm(q); ctx.fillRect(a, b, c - a, d - b); } break;
+      case 'stamp': ctx.strokeStyle = e.color || '#12a150'; ctx.lineWidth = 2; ctx.strokeRect(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+        ctx.fillStyle = e.color || '#12a150'; ctx.font = `700 ${(r[3] - r[1]) * 0.4}px Arial`; ctx.textAlign = 'center'; ctx.fillText(e.text || '', (r[0] + r[2]) / 2, (r[1] + r[3]) / 2 + (r[3] - r[1]) * 0.14, r[2] - r[0] - 6); ctx.textAlign = 'start'; break;
+      case 'callout': ctx.strokeStyle = e.color || '#e5372b'; ctx.lineWidth = 1; ctx.fillStyle = '#fff'; ctx.fillRect(r[0], r[1], r[2] - r[0], r[3] - r[1]); ctx.strokeRect(r[0], r[1], r[2] - r[0], r[3] - r[1]);
+        ctx.beginPath(); ctx.moveTo(r[0], (r[1] + r[3]) / 2); ctx.lineTo(...e.point); ctx.stroke(); break;
+      case 'measure': ctx.strokeStyle = e.color || '#2f6bff'; ctx.lineWidth = 1; ctx.beginPath(); e.points.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](...p)); if (e.kind !== 'distance') ctx.closePath(); ctx.stroke(); break;
       case 'field': ctx.fillStyle = '#e4ecff'; ctx.strokeStyle = '#6f8ccc'; ctx.lineWidth = 0.8; ctx.fillRect(r[0], r[1], r[2] - r[0], r[3] - r[1]); ctx.strokeRect(r[0], r[1], r[2] - r[0], r[3] - r[1]); break;
     }
   }
@@ -591,7 +671,10 @@ export class Editor {
     const g = s('g', { class: 'selui' });
     const b = bbox(e), hs = 9 / k, sw = 1.5 / k;
     g.append(s('rect', { x: b[0] - 2 / k, y: b[1] - 2 / k, width: b[2] - b[0] + 4 / k, height: b[3] - b[1] + 4 / k, class: 'sel-box', 'stroke-width': sw, 'stroke-dasharray': `${4 / k} ${3 / k}` }));
-    const handles = e.type === 'line' || e.type === 'arrow' ? [['p0', ...e.points[0]], ['p1', ...e.points[1]]]
+    const cr = e.type === 'callout' ? norm(e.rect) : null;
+    const handles = e.type === 'line' || e.type === 'arrow' || (e.type === 'measure' && e.kind === 'distance') ? [['p0', ...e.points[0]], ['p1', ...e.points[1]]]
+      : e.type === 'measure' ? []
+      : cr ? [['nw', cr[0], cr[1]], ['ne', cr[2], cr[1]], ['se', cr[2], cr[3]], ['sw', cr[0], cr[3]], ['pt', ...e.point]]
       : ['highlight', 'underline', 'strike', 'note', 'textedit'].includes(e.type) || (e.type === 'redact' && e.rects?.length > 1) ? []
       : e.type === 'field' && e.ftype === 'check' ? [['se', b[2], b[3]]]
       : e.type === 'text' ? [['w', b[0], (b[1] + b[3]) / 2], ['e', b[2], (b[1] + b[3]) / 2]]
@@ -671,6 +754,7 @@ export class Editor {
   }
   add(uid, e, label) {
     const p = this.pageOf(uid);
+    if (!e.author && ANNOTS.has(e.type)) e.author = author();          // автор комментария (Параметры)
     // рисование маркером/карандашом идёт подряд — новая правка не выделяется, чтобы не мешать следующей
     this.commit(uid, [...(p.edits || []), e], label || `Добавлено: ${LABELS[e.type].toLowerCase()}`, STICKY.has(this.tool) && this.tool !== 'edittext' ? null : { uid, id: e.id });
     if (!STICKY.has(this.tool)) { this.tool = 'select'; this.syncPalette(); }
@@ -733,6 +817,21 @@ export class Editor {
       ev.preventDefault();
       return;
     }
+    if (t === 'stamp') {
+      const df = this.defaults.stamp;
+      this.add(page.uid, { id: editId(), type: 'stamp', rect: [x - 80, y - 28, x + 80, y + 28], text: df.text, color: df.color, date: df.withDate ? today() : '' });
+      ev.preventDefault();
+      return;
+    }
+    if (t === 'callout') return start('callout');
+    if (t === 'measure' && this.defaults.measure.kind !== 'distance') {          // многоугольник: щелчки по вершинам
+      if (this.poly && this.poly.uid === page.uid) this.poly.points.push([x, y]);
+      else this.poly = { uid: page.uid, n, page, points: [[x, y]] };
+      this.drawPoly(x, y);
+      ev.preventDefault();
+      return;
+    }
+    if (t === 'measure') return start('shape');
     if (t === 'note') {
       const e = { id: editId(), type: 'note', rect: [x - 4, y - 18, x + 16, y + 2], text: '', ...this.defaults.note };
       this.add(page.uid, e);
@@ -752,22 +851,35 @@ export class Editor {
     if (['text', 'rect', 'ellipse', 'line', 'arrow', 'whiteout', 'field'].includes(t)) return start('shape');
   }
   onMove(ev) {
+    if (this.poly && !this.drag) { const p = this.poly; const [x, y] = this.toPage(p.n, p.page, ev.clientX, ev.clientY); this.drawPoly(x, y); return; }
     const d = this.drag;
     if (!d) return;
-    const [x, y] = this.toPage(d.n, d.page, ev.clientX, ev.clientY);
+    let [x, y] = this.toPage(d.n, d.page, ev.clientX, ev.clientY);
     const draft = d.n.querySelector('svg.ov g.draft');
     const k = d.n._k;
     d.moved = d.moved || Math.hypot(x - d.x0, y - d.y0) * k > 3;
+    if (d.kind === 'callout') {
+      const r = [x, y - 17, x + 150, y + 17];
+      draft.replaceChildren(svgEdit({ type: 'callout', rect: r, point: [d.x0, d.y0], text: 'Выноска', ...this.defaults.callout }));
+      d.rect = r;
+      return;
+    }
     if (d.kind === 'move' || d.kind === 'objmove') {
       if (!d.moved) return;
       let dx = x - d.x0, dy = y - d.y0;
       if (ev.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+      if (!ev.altKey && this.snapOn) {                   // привязка к краям и центрам других объектов, листа и сетке
+        const sn = this.snapBox(d.page, bbox(d.orig), dx, dy, k, d.orig.id);
+        dx = sn.dx; dy = sn.dy;
+        this.drawGuides(d.n, d.page, sn.guides);
+      }
       d.cur = moved(d.orig, dx, dy);
       if (d.kind === 'move') { const g = d.n.querySelector(`.ed[data-id="${d.orig.id}"]`); if (g) g.setAttribute('transform', `translate(${dx},${dy})`); d.n.querySelector('.selui')?.setAttribute('transform', `translate(${dx},${dy})`); }
       else draft.replaceChildren(svgEdit(d.cur));
       return;
     }
     if (d.kind === 'resize') {
+      if (!ev.altKey && this.snapOn) { const sn = this.snapPoint(d.page, x, y, k, d.orig.id); x = sn.x; y = sn.y; this.drawGuides(d.n, d.page, sn.guides); }
       d.cur = resized(d.orig, d.handle, x, y, ev.shiftKey || d.orig.type === 'image' || d.orig.type === 'imgedit');
       if (d.cur.type === 'text') d.cur.rect[3] = d.cur.rect[1] + textHeight(d.cur);
       const g = d.n.querySelector(`.ed[data-id="${d.orig.id}"]`);
@@ -788,6 +900,12 @@ export class Editor {
       return;
     }
     if (d.kind === 'shape' || d.kind === 'pick') {
+      if (!ev.altKey && this.snapOn && d.kind === 'shape') { const sn = this.snapPoint(d.page, x, y, k, null); x = sn.x; y = sn.y; this.drawGuides(d.n, d.page, sn.guides); }
+      if (this.tool === 'measure') {
+        d.x1 = x; d.y1 = y;
+        draft.replaceChildren(svgEdit({ type: 'measure', kind: 'distance', points: [[d.x0, d.y0], [x, y]], scale: this.doc.scale || 1, ...this.defaults.measure, kind: 'distance' }));
+        return;
+      }
       let r = norm([d.x0, d.y0, x, y]);
       if (ev.shiftKey && ['rect', 'ellipse'].includes(this.tool)) { const m = Math.max(r[2] - r[0], r[3] - r[1]); r = [d.x0, d.y0, d.x0 + Math.sign(x - d.x0 || 1) * m, d.y0 + Math.sign(y - d.y0 || 1) * m]; r = norm(r); }
       d.rect = r; d.x1 = x; d.y1 = y;
@@ -804,7 +922,20 @@ export class Editor {
     this.drag = null;
     try { this.app.viewer.el.releasePointerCapture(ev.pointerId); } catch {}
     d.n.querySelector('svg.ov g.draft')?.replaceChildren();
+    d.n.querySelector('svg.ov g.guides')?.remove();
     const page = this.pageOf(d.page.uid);
+    if (d.kind === 'callout') {
+      const r = d.moved ? d.rect : [d.x0 + 40, d.y0 - 57, d.x0 + 190, d.y0 - 23];
+      const e = { id: editId(), type: 'callout', point: [d.x0, d.y0], rect: r, text: '', ...this.defaults.callout };
+      this.add(page.uid, e, 'Добавлена выноска');
+      setTimeout(() => this.calloutEditor(page.uid, e.id, true), 30);
+      return;
+    }
+    if (d.kind === 'shape' && this.tool === 'measure') {
+      if (!d.moved) return;
+      this.add(page.uid, { id: editId(), type: 'measure', kind: 'distance', points: [[d.x0, d.y0], [d.x1, d.y1]], scale: this.doc.scale || 1, color: this.defaults.measure.color }, 'Измерение длины');
+      return;
+    }
     if (d.kind === 'move') { if (d.moved && d.cur) this.replace(page.uid, d.cur, `Перемещение: ${LABELS[d.cur.type].toLowerCase()}`); else this.app.viewer.refreshOverlays(); return; }
     if (d.kind === 'resize') { if (d.cur) this.replace(page.uid, d.cur, `Размер: ${LABELS[d.cur.type].toLowerCase()}`); return; }
     if (d.kind === 'objmove') {
@@ -847,6 +978,7 @@ export class Editor {
     }
   }
   onDbl(ev) {
+    if (this.poly) { this.finishPoly(); return; }
     const hp = this.hitPage(ev);
     if (!hp || this.tool !== 'select') return;
     const ed = ev.target.closest('.ed[data-id]');
@@ -854,6 +986,68 @@ export class Editor {
     const e = hp.page.edits.find(z => z.id === ed.dataset.id);
     if (e?.type === 'text' || e?.type === 'textedit') this.openTextEditor(hp.n, hp.page, e);
     if (e?.type === 'note') this.noteEditor(hp.page.uid, e.id);
+    if (e?.type === 'callout') this.calloutEditor(hp.page.uid, e.id);
+    if (e?.type === 'stamp') this.setTool('select');
+  }
+
+  // ------------------------------------------------------------ периметр и площадь: вершины щелчками
+  drawPoly(x, y) {
+    const p = this.poly, draft = p.n.querySelector('svg.ov g.draft'); if (!draft) return;
+    const pts = [...p.points, [x, y]];
+    const kind = this.defaults.measure.kind;
+    draft.replaceChildren(pts.length > 2 ? svgEdit({ type: 'measure', kind, points: pts, scale: this.doc.scale || 1, color: this.defaults.measure.color })
+      : s('polyline', { points: pts.map(q => q.join(',')).join(' '), stroke: this.defaults.measure.color, 'stroke-width': 1, fill: 'none' }));
+  }
+  finishPoly() {
+    const p = this.poly; this.poly = null;
+    if (!p) return;
+    p.n.querySelector('svg.ov g.draft')?.replaceChildren();
+    // двойной щелчок добавляет совпадающие вершины — убрать
+    const pts = p.points.filter((q, i, a) => i === 0 || Math.hypot(q[0] - a[i - 1][0], q[1] - a[i - 1][1]) > 1.5);
+    if (pts.length < 3) return this.app.status('Нужно не меньше трёх вершин.');
+    const kind = this.defaults.measure.kind;
+    this.add(p.uid, { id: editId(), type: 'measure', kind, points: pts, scale: this.doc.scale || 1, color: this.defaults.measure.color }, kind === 'area' ? 'Измерение площади' : 'Измерение периметра');
+  }
+
+  // ------------------------------------------------------------ привязка (направляющие)
+  get snapOn() { try { return localStorage.getItem('snap') !== '0'; } catch { return true; } }
+  get gridMm() { try { return +(localStorage.getItem('grid') || 0); } catch { return 0; } }
+  snapTargets(page, skipId) {
+    const xs = [0, page.w / 2, page.w], ys = [0, page.h / 2, page.h];
+    for (const e of page.edits || []) {
+      if (e.id === skipId || ['formval', 'ocr', 'textedit'].includes(e.type)) continue;
+      const b = bbox(e); if (!b.every(Number.isFinite)) continue;
+      xs.push(b[0], (b[0] + b[2]) / 2, b[2]); ys.push(b[1], (b[1] + b[3]) / 2, b[3]);
+    }
+    return { xs, ys };
+  }
+  snapAxis(vals, targets, thr, grid) {
+    let best = null;
+    for (const v of vals) for (const t of targets) { const d = t - v; if (Math.abs(d) <= thr && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, t }; }
+    if (!best && grid) for (const v of vals) { const t = Math.round(v / grid) * grid, d = t - v; if (Math.abs(d) <= thr && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, t, grid: true }; }
+    return best;
+  }
+  snapBox(page, b, dx, dy, k, skipId) {
+    const { xs, ys } = this.snapTargets(page, skipId), thr = 6 / k, grid = this.gridMm * 72 / 25.4;
+    const sx = this.snapAxis([b[0] + dx, (b[0] + b[2]) / 2 + dx, b[2] + dx], xs, thr, grid);
+    const sy = this.snapAxis([b[1] + dy, (b[1] + b[3]) / 2 + dy, b[3] + dy], ys, thr, grid);
+    const guides = [];
+    if (sx) { dx += sx.d; if (!sx.grid) guides.push(['v', sx.t]); }
+    if (sy) { dy += sy.d; if (!sy.grid) guides.push(['h', sy.t]); }
+    return { dx, dy, guides };
+  }
+  snapPoint(page, x, y, k, skipId) {
+    const { xs, ys } = this.snapTargets(page, skipId), thr = 6 / k, grid = this.gridMm * 72 / 25.4;
+    const sx = this.snapAxis([x], xs, thr, grid), sy = this.snapAxis([y], ys, thr, grid), guides = [];
+    if (sx) { x += sx.d; if (!sx.grid) guides.push(['v', sx.t]); }
+    if (sy) { y += sy.d; if (!sy.grid) guides.push(['h', sy.t]); }
+    return { x, y, guides };
+  }
+  drawGuides(n, page, guides) {
+    const svg = n.querySelector('svg.ov'); if (!svg) return;
+    let g = svg.querySelector('g.guides');
+    if (!g) { g = s('g', { class: 'guides' }); svg.append(g); }
+    g.replaceChildren(...guides.map(([o, v]) => o === 'v' ? s('line', { x1: v, y1: 0, x2: v, y2: page.h, class: 'guide' }) : s('line', { x1: 0, y1: v, x2: page.w, y2: v, class: 'guide' })));
   }
   nodeOf(uid) { return this.app.viewer.nodes.get(uid); }
 
@@ -947,11 +1141,38 @@ export class Editor {
     }
     this.app.viewer.refreshOverlays();
   }
+  /** Заметка с веткой обсуждения: текст, ответы (автор, дата), новый ответ. */
   async noteEditor(uid, id) {
     const e = this.editOf({ uid, id }); if (!e) return;
-    const ta = h('textarea', { rows: 5, placeholder: 'Текст заметки' }); ta.value = e.text || '';
-    const r = await dialog({ title: 'Заметка', body: field('Текст', ta), ok: 'Сохранить', onOk: () => ({ text: ta.value }) });
-    if (r && r.text !== e.text) this.replace(uid, { ...e, text: r.text }, 'Текст заметки');
+    const fmt = d => { try { return new Date(d).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); } catch { return ''; } };
+    const ta = h('textarea', { rows: e.replies?.length ? 3 : 5, placeholder: 'Текст заметки' }); ta.value = e.text || '';
+    let replies = [...(e.replies || [])];
+    const list = h('div', { class: 'thread' });
+    const draw = () => list.replaceChildren(...replies.map((r, i) => h('div', { class: 'reply' },
+      h('div', { class: 'reply-head' }, h('b', {}, r.author), h('span', { class: 'muted' }, fmt(r.date)),
+        h('button', { class: 'icon-btn', title: 'Удалить ответ', html: icon('x', 12), onclick: () => { replies = replies.filter((_, j) => j !== i); draw(); } })),
+      h('div', {}, r.text))));
+    draw();
+    const rep = h('textarea', { rows: 2, placeholder: `Ответить как «${author()}»…`, class: 'reply-input' });
+    const body = h('div', { class: 'note-dlg' }, h('div', { class: 'muted small' }, `${e.author || author()}${e.date ? ' · ' + fmt(e.date) : ''}`), ta,
+      h('div', {}, h('div', { class: 'thread-title' }, 'Обсуждение'), list, rep));
+    const r = await dialog({ title: 'Заметка', wide: true, body, ok: 'Сохранить', onOk: () => {
+      const add = rep.value.trim();
+      return { text: ta.value, replies: add ? [...replies, { author: author(), text: add, date: new Date().toISOString() }] : replies };
+    } });
+    if (!r) return;
+    if (r.text === e.text && JSON.stringify(r.replies) === JSON.stringify(e.replies || [])) return;
+    this.replace(uid, { ...e, text: r.text, replies: r.replies, date: e.date || new Date().toISOString() }, r.replies.length > (e.replies || []).length ? 'Ответ в обсуждении' : 'Текст заметки');
+  }
+  async calloutEditor(uid, id, isNew = false) {
+    const e = this.editOf({ uid, id }); if (!e) return;
+    const ta = h('textarea', { rows: 3, placeholder: 'Текст выноски' }); ta.value = e.text || '';
+    const r = await dialog({ title: 'Выноска', body: field('Текст', ta), ok: 'Готово', onOk: () => ({ text: ta.value }) });
+    if (!r || !r.text.trim()) { if (isNew && !e.text) this.commit(uid, this.pageOf(uid).edits.filter(x => x.id !== id), 'Пустая выноска удалена', null); return; }
+    const size = e.size || 10, lines = r.text.split('\n');
+    const w = Math.max(60, ...lines.map(l => textWidth(l, { font: 'Arial' }, size))) + 8, hh = lines.length * size * 1.2 + 7;
+    const [x0, y0] = norm(e.rect);
+    this.replace(uid, { ...e, text: r.text, rect: [x0, y0, x0 + w, y0 + hh] }, 'Текст выноски');
   }
 
   // ------------------------------------------------------------ изображения и подписи
@@ -1111,6 +1332,8 @@ export class Editor {
       if (p === 'color' || p === 'stroke') rows.push(field(names[p], swatches(p)));
       else if (p === 'fill') rows.push(field(type === 'redact' ? 'Цвет закраски' : names.fill, swatches('fill', type !== 'whiteout' && type !== 'redact')));
       else if (p === 'field') rows.push(...this.fieldProps(v, set, !!edit));
+      else if (p === 'stamp') rows.push(...this.stampProps(v, set, !!edit));
+      else if (p === 'measure') rows.push(...this.measureProps(v, set, !!edit), field('Цвет', swatches('color')));
       else if (p === 'width') rows.push(field('Толщина линии', range('width', 0.5, 12, 0.5, x => `${String(x).replace('.', ',')} пт`)));
       else if (p === 'opacity') rows.push(field('Непрозрачность', range('opacity', 10, 100, 5, x => `${Math.round(x * 100)} %`, 100)));
       else if (p === 'font') {
@@ -1124,8 +1347,38 @@ export class Editor {
     }
     if (type === 'redact') rows.push(h('p', { class: 'hint warn-text' }, 'При сохранении текст, изображения и графика под областью будут удалены из файла безвозвратно; файл проверяется после записи.'));
     if (type === 'textedit' && edit) rows.push(h('p', { class: 'hint' }, `Было: «${edit.orig}»`));
+    if ((type === 'image' || type === 'imgedit') && edit && (type === 'image' || edit.rect)) rows.push(h('button', { class: 'btn wide', onclick: () => this.app.editImage?.(), html: icon('image', 16) + '<span>Повернуть, обрезать, заменить…</span>' }));
     if (type === 'imgedit') rows.push(h('p', { class: 'hint' }, 'Изображение из документа: перетащите или растяните; кнопка выше вернёт его на место. Delete — удалить из документа.'));
     this.props.replaceChildren(...rows);
+  }
+
+  stampProps(v, set, isEdit) {
+    const grid = h('div', { class: 'stamp-grid' }, ...STAMPS.map(([t, c]) => h('button', { class: `stamp-btn ${v.text === t ? 'on' : ''}`, style: `color:${c};border-color:${c}`, onclick: () => set({ text: t, color: c }) }, t)));
+    const custom = h('input', { type: 'text', value: STAMPS.some(([t]) => t === v.text) ? '' : v.text || '', placeholder: 'Свой текст штампа', onchange: ev => { const t = ev.target.value.trim().toUpperCase(); if (t) set({ text: t }); } });
+    const dateOn = isEdit ? !!v.date : v.withDate !== false;
+    const date = h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: dateOn || null, onchange: ev => set(isEdit ? { date: ev.target.checked ? today() : '' } : { withDate: ev.target.checked }) }), 'с датой');
+    return [grid, custom, date, isEdit ? null : h('p', { class: 'hint' }, 'Щёлкните на странице, куда поставить штамп.')];
+  }
+  measureProps(v, set, isEdit) {
+    const d = this.doc, scale = d?.scale || 1;
+    const out = [];
+    if (!isEdit) out.push(field('Что измерять', h('select', { onchange: ev => set({ kind: ev.target.value }) }, ...[['distance', 'Длина'], ['perimeter', 'Периметр'], ['area', 'Площадь и периметр']].map(([k, t]) => h('option', { value: k, selected: v.kind === k }, t)))));
+    else out.push(h('div', { class: 'measure-val' }, measureLabel(v.kind, v.points, v.scale || 1)));
+    const inp = h('input', { type: 'number', min: 1, max: 100000, step: 1, value: scale, onchange: ev => this.setScale(Math.max(1, +ev.target.value || 1)) });
+    out.push(field('Масштаб листа', h('div', { class: 'row tight' }, h('span', {}, '1 :'), inp)),
+      h('button', { class: 'btn wide', onclick: () => this.app.detectScale?.(), html: icon('search', 16) + '<span>Определить по штампу</span>' }));
+    if (!isEdit && v.kind !== 'distance') out.push(h('p', { class: 'hint' }, 'Щёлкайте по вершинам; двойной щелчок или Enter — готово, Esc — отмена.'));
+    return out;
+  }
+  /** Масштаб документа: пересчитать все измерения одним шагом. */
+  setScale(scale) {
+    const d = this.doc; if (!d) return;
+    d.scale = scale;
+    const next = new Map();
+    for (const p of d.pages) if (p.edits?.some(e => e.type === 'measure' && e.scale !== scale)) next.set(p.uid, p.edits.map(e => e.type === 'measure' ? { ...e, scale } : e));
+    if (next.size) d.run(new MultiEditCmd(d, next, `Масштаб 1:${scale}`));
+    this.syncProps(); this.app.viewer.refreshOverlays();
+    this.app.status(`Масштаб листа 1:${scale}`);
   }
 
   /** Свойства поля формы: тип, имя, варианты, значение по умолчанию, обязательность. */
@@ -1171,11 +1424,15 @@ export class Editor {
   onKey(e) {
     if (e.target.closest('input, textarea, select, .modal-back, [contenteditable]')) return false;
     const k = e.key, ctrl = e.ctrlKey || e.metaKey;
+    if (this.poly && (k === 'Enter' || k === 'Escape')) {
+      if (k === 'Enter') this.finishPoly(); else { this.poly.n.querySelector('svg.ov g.draft')?.replaceChildren(); this.poly = null; }
+      return true;
+    }
     if (k === 'Escape') { if (this.cancelPick()) return true; if (this.sel) { this.select(null); return true; } if (this.tool !== 'select') { this.setTool('select'); return true; } return false; }
     if (this.sel) {
       if (k === 'Delete' || k === 'Backspace') { this.deleteSelectedOrObject(); return true; }
-      if (ctrl && k.toLowerCase() === 'd') { this.duplicateSelected(); return true; }
-      if (ctrl && k.toLowerCase() === 'c') { this.clip = { ...this.editOf() }; this.app.status('Скопировано'); return true; }
+      if (ctrl && !e.shiftKey && k.toLowerCase() === 'd') { this.duplicateSelected(); return true; }
+      if (ctrl && !e.shiftKey && k.toLowerCase() === 'c') { this.clip = { ...this.editOf() }; this.app.status('Скопировано'); return true; }
       if (k.startsWith('Arrow') && !ctrl) {
         const st = e.shiftKey ? 10 : 1, dx = k === 'ArrowLeft' ? -st : k === 'ArrowRight' ? st : 0, dy = k === 'ArrowUp' ? -st : k === 'ArrowDown' ? st : 0;
         const cur = this.editOf();

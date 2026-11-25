@@ -74,9 +74,25 @@ def _methods():
             b = str(tmp / f"b-{stamp}.pdf"); pages.assemble(b_pages, b)
         return compare.compare(a, b, text, visual, progress)
 
-    from . import batch, compare, edits, forms, search, sign
+    from . import batch, compare, edits, extra, forms, search, sign, speech
 
     return {
+        "dictation_status": speech.dictation_status,
+        "dictation_start": speech.dictation_start,
+        "dictation_feed": speech.dictation_feed,
+        "dictation_stop": speech.dictation_stop,
+        "layers": extra.layers,
+        "image_data": extra.image_data,
+        "detect_scale": extra.detect_scale,
+        "measure_label": extra.measure_label,
+        "stamp_preview": extra.stamp_preview,
+        "comments": extra.comments,
+        "clean_scan": extra.clean_scan,
+        "autosave_write": extra.autosave_write,
+        "autosave_list": extra.autosave_list,
+        "autosave_read": extra.autosave_read,
+        "autosave_remove": extra.autosave_remove,
+        "page_plain": extra.page_plain,
         "ping": lambda: {"ok": True, "pid": os.getpid()},
         "search": search.search,
         "ocr_pages": search.ocr_pages,

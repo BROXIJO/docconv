@@ -1,7 +1,7 @@
 // Панель миниатюр: виртуальная сетка, ленивая отрисовка с кэшем, плавное перетаскивание
 // одной или нескольких страниц (соседи раздвигаются, место вставки подсвечено), перенос
 // в другой открытый документ через его вкладку, приём файлов из проводника.
-import { cached, pause, renderPage, resume } from './pdf.js';
+import { cached, layerKey, pause, renderPage, resume } from './pdf.js';
 import { clonePage, insertCmd, moveCmd } from './model.js';
 import { h } from './ui.js';
 import { paintEdits } from './edits.js';
@@ -137,6 +137,7 @@ export class ThumbPanel {
       if (cell._num !== num) { cell._num = num; cell.querySelector('.thumb-num').textContent = num; }
       const hc = this.app.search?.countFor(page.uid) || 0;          // найдено на странице
       if (cell._hits !== hc) { cell._hits = hc; const b = cell.querySelector('.thumb-hits'); b.textContent = hc > 99 ? '99+' : hc || ''; b.classList.toggle('show', hc > 0); }
+      cell.classList.toggle('edited', !!page.edits?.some(e => e.type !== 'ocr'));   // подсветка изменённых страниц
       const sel = this.doc.selection.has(page.uid);
       cell.classList.toggle('selected', sel);
       cell.classList.toggle('current', this.app.viewer?.currentUid === page.uid);
@@ -175,7 +176,7 @@ export class ThumbPanel {
   }
   paint(cell, page, d) {
     const box = fitBox(page);
-    const key = `${page.kind}|${page.src || ''}|${page.index ?? ''}|${page.rotate}|${page.title || ''}|${page.ev || 0}`;
+    const key = `${page.kind}|${page.src || ''}|${page.index ?? ''}|${page.rotate}|${page.title || ''}|${page.ev || 0}|${layerKey(page.src)}`;
     if (cell._key === key) return;
     cell._key = key;
     const frame = cell.firstChild, canvas = frame.firstChild;

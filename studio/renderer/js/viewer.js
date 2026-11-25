@@ -1,6 +1,6 @@
 // Просмотр страниц: непрерывная вертикальная прокрутка, виртуализация, плавный масштаб.
 import { rotMatrix } from './edits.js';
-import { cached, pause, renderPage, resume } from './pdf.js';
+import { cached, layerKey, pause, renderPage, resume } from './pdf.js';
 import { fitBox } from './thumbs.js';
 import { h } from './ui.js';
 
@@ -55,11 +55,15 @@ export class Viewer {
     const pages = this.doc.pages;
     this.offsets = new Array(pages.length);
     let y = PAD, maxW = 0;
-    for (let i = 0; i < pages.length; i++) {
-      const s = this.size(pages[i]);
-      this.offsets[i] = { y, ...s };
-      y += s.h + GAP;
-      maxW = Math.max(maxW, s.w);
+    // режим «две страницы»: пары рядом (как разворот); иначе — одна под другой
+    const step = this.spread ? 2 : 1;
+    for (let i = 0; i < pages.length; i += step) {
+      const a = this.size(pages[i]), b = this.spread && pages[i + 1] ? this.size(pages[i + 1]) : null;
+      const rowW = b ? a.w + GAP + b.w : a.w, rowH = Math.max(a.h, b?.h || 0);
+      this.offsets[i] = { y, ...a, x: 0, rowW };
+      if (b) this.offsets[i + 1] = { y, ...b, x: a.w + GAP, rowW };
+      y += rowH + GAP;
+      maxW = Math.max(maxW, rowW);
     }
     this.inner.style.height = `${y + PAD}px`;
     this.inner.style.width = `${Math.max(this.el.clientWidth, maxW + 2 * PAD)}px`;
@@ -69,9 +73,11 @@ export class Viewer {
   }
   fitWidth() {
     if (!this.doc || !this.doc.pages.length) return;
-    const maxW = Math.max(...this.doc.pages.slice(0, 200).map(p => ((p.rotate || 0) % 180 ? p.h : p.w) * PT));
+    const vw = p => ((p.rotate || 0) % 180 ? p.h : p.w) * PT;
+    const ps = this.doc.pages.slice(0, 200);
+    const maxW = Math.max(...ps.map((p, i) => this.spread ? (i % 2 ? 0 : vw(p) + (ps[i + 1] ? vw(ps[i + 1]) : 0)) : vw(p)));
     if (!this.el.clientWidth) { this.fit = true; return; }     // просмотр скрыт — подгонка при появлении (ResizeObserver)
-    this.zoom = Math.max(0.1, (this.el.clientWidth - 2 * PAD - 12) / maxW);
+    this.zoom = Math.max(0.1, (this.el.clientWidth - 2 * PAD - 12 - (this.spread ? GAP : 0)) / maxW);
     this.fit = true;
     this.layout();
   }
@@ -109,8 +115,9 @@ export class Viewer {
   render() {
     if (!this.doc || !this.offsets.length) return;
     const top = this.el.scrollTop, bottom = top + this.el.clientHeight;
-    const i0 = this.findIndex(Math.max(0, top - this.el.clientHeight * 0.5));
-    const i1 = this.findIndex(bottom + this.el.clientHeight * 0.5);
+    let i0 = this.findIndex(Math.max(0, top - this.el.clientHeight * 0.5));
+    if (this.spread && i0 % 2) i0--;                                  // разворот — с левой страницы
+    const i1 = Math.min(this.doc.pages.length - 1, this.findIndex(bottom + this.el.clientHeight * 0.5) + (this.spread ? 1 : 0));
     const visible = new Set();
     const innerW = parseFloat(this.inner.style.width) || this.el.clientWidth;
     for (let i = i0; i <= i1; i++) {
@@ -118,7 +125,7 @@ export class Viewer {
       const o = this.offsets[i];
       visible.add(page.uid);
       const n = this.nodeFor(page);
-      n.style.transform = `translate(${Math.round((innerW - o.w) / 2)}px, ${o.y}px)`;
+      n.style.transform = `translate(${Math.round((innerW - o.rowW) / 2) + o.x}px, ${o.y}px)`;
       n.style.width = `${o.w}px`; n.style.height = `${o.h}px`;
       n.classList.toggle('selected', this.doc.selection.has(page.uid));
       this.paint(n, page, o, i);
@@ -129,6 +136,7 @@ export class Viewer {
     const mid = this.findIndex(top + this.el.clientHeight / 2);
     const cur = this.doc.pages[mid]?.uid;
     if (cur !== this.currentUid) { this.currentUid = cur; this.app.onCurrentPage?.(mid, cur); }
+    for (const [uid, n] of this.nodes) n.classList.toggle('current', uid === this.currentUid);   // режим «фокус»
   }
   nodeFor(page) {
     let n = this.nodes.get(page.uid);
@@ -144,7 +152,7 @@ export class Viewer {
     this.nodes.delete(uid); n.remove(); if (this.pool.length < 30) this.pool.push(n);
   }
   paint(n, page, o, i) {
-    const key = `${page.kind}|${page.src || ''}|${page.index ?? ''}|${page.rotate}|${page.title || ''}|${o.w}`;
+    const key = `${page.kind}|${page.src || ''}|${page.index ?? ''}|${page.rotate}|${page.title || ''}|${o.w}|${layerKey(page.src)}`;
     if (n._key === key) return;
     const canvas = n.firstChild;
     const dpr = window.devicePixelRatio || 1;
@@ -185,7 +193,7 @@ export class Viewer {
     const a = m.transformPoint(new DOMPoint(rect[0], rect[1])), b = m.transformPoint(new DOMPoint(rect[2], rect[3]));
     const y0 = o.y + Math.min(a.y, b.y) * k, y1 = o.y + Math.max(a.y, b.y) * k;
     const innerW = parseFloat(this.inner.style.width) || this.el.clientWidth;
-    const x0 = Math.round((innerW - o.w) / 2) + Math.min(a.x, b.x) * k;
+    const x0 = Math.round((innerW - o.rowW) / 2) + o.x + Math.min(a.x, b.x) * k;
     const top = this.el.scrollTop, h = this.el.clientHeight;
     const opts = { behavior: smooth ? 'smooth' : 'auto' };
     if (y0 < top + 40 || y1 > top + h - 40) opts.top = Math.max(0, y0 - h * 0.35);

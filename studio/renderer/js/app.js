@@ -6,6 +6,9 @@ import { forget } from './pdf.js';
 import { SearchPanel } from './search.js';
 import { ThumbPanel } from './thumbs.js';
 import * as tools from './tools.js';
+import * as F from './features.js';
+import { setLayerView } from './pdf.js';
+import { LayersCmd } from './model.js';
 import { $, busy, confirm, dialog, field, fmtSize, h, plural, prompt, toast, withBusy } from './ui.js';
 import { Viewer } from './viewer.js';
 
@@ -26,6 +29,11 @@ class App {
     this.editor = new Editor(this);
     this.fieldsBySrc = new Map();                      // поля формы исходных файлов: путь → [[поля стр.1], …]
     this.search = new SearchPanel(this);
+    this.tools = tools;
+    this.layersBySrc = new Map();                      // слои файлов: путь → [{name, on, locked}]
+    this.palette = new F.CommandPalette(this);
+    this.autosave = new F.AutoSave(this);
+    F.applyToolbar();
     this.bindKeys();
     this.bindDrop();
     host.onCoreEvent(ev => { if (ev.event === 'progress') busy.progress(ev.done, ev.total, ev.text); });
@@ -51,6 +59,8 @@ class App {
       this.tabsEl,
       h('button', { class: 'tab-add', title: 'Открыть (Ctrl+O)', onclick: () => this.openDialog(), html: icon('plus', 16) }),
       h('div', { class: 'spacer' }),
+      h('button', { class: 'cmdk-btn', title: 'Найти команду (Ctrl+K)', onclick: () => this.palette.open(), html: icon('search', 15) + '<span>Команды</span><kbd>Ctrl+K</kbd>' }),
+      b('settings', 'Параметры (Ctrl+,)', () => F.settingsDialog(this), { act: 'settings' }),
       b('moon', 'Тема (Ctrl+Shift+L)', () => this.toggleTheme(), { act: 'theme' }),
       h('button', { class: 'btn', 'data-need': 'doc', onclick: () => this.save(), html: icon('save', 16) + '<span>Сохранить</span>', title: 'Сохранить PDF (Ctrl+S)' }),
       h('div', { class: 'dropdown' }, h('button', { class: 'btn primary', 'data-need': 'doc', onclick: e => e.currentTarget.parentElement.classList.toggle('open'), html: icon('download', 16) + '<span>Экспорт</span>' + icon('chevron-down', 14) }), exportMenu));
@@ -86,7 +96,12 @@ class App {
       },
         html: icon('tools', 18) + '<span>Инструменты</span>' + icon('chevron-down', 14) }), this.toolsMenu()),
       h('span', { class: 'doc-chip', id: 'doc-chip' }),
+      h('button', { class: 'layers-chip', id: 'layers-chip', title: 'Слои документа', onclick: () => F.layersPanel(this) }),
       h('div', { class: 'spacer' }),
+      h('div', { class: 'dropdown' }, h('button', { class: 'tool', title: 'Вид', 'data-act': 'doc', onclick: e => {
+        const dd = e.currentTarget.parentElement, r = e.currentTarget.getBoundingClientRect(), m = dd.querySelector('.menu');
+        m.style.left = `${Math.min(r.left, innerWidth - 340)}px`; m.style.top = `${r.bottom + 6}px`; dd.classList.toggle('open');
+      }, html: icon('eye', 18) + '<span>Вид</span>' + icon('chevron-down', 14) }), this.viewMenu()),
       b('zoom-out', 'Уменьшить (Ctrl+−)', () => this.viewer.zoomBy(1 / 1.2), { act: 'doc' }),
       h('button', { class: 'tool zoom-label', id: 'zoom-label', title: 'Натуральный размер (Ctrl+0)', onclick: () => this.viewer.setZoom(1), 'data-act': 'doc' }, '100 %'),
       b('zoom-in', 'Увеличить (Ctrl+=)', () => this.viewer.zoomBy(1.2), { act: 'doc' }),
@@ -118,6 +133,64 @@ class App {
       it('compress', 'Уменьшить размер файла…', () => tools.optimizeDialog(this)),
       h('div', { class: 'menu-sep' }),
       it('batch', 'Пакетная обработка файлов…', () => tools.batchDialog(this), 'none'));
+  }
+  viewMenu() {
+    const it = (ic, text, fn, hot = '') => h('button', { onclick: () => { document.querySelectorAll('.dropdown.open').forEach(x => x.classList.remove('open')); fn(); },
+      html: icon(ic, 18) + `<span>${text}</span>` + (hot ? `<kbd>${hot}</kbd>` : '') });
+    return h('div', { class: 'menu tools-menu' },
+      it('twopage', 'Две страницы рядом', () => F.modes.spread(this), 'Ctrl+Shift+2'),
+      it('reading', 'Режим чтения', () => F.modes.reading(this), 'Ctrl+Shift+H'),
+      it('present', 'Презентация', () => F.modes.present(this), 'Ctrl+L'),
+      it('focus', 'Режим «фокус»', () => F.modes.focus(this), 'Ctrl+Shift+F'),
+      it('magnifier', 'Лупа', () => F.modes.magnifier(this), 'Z'),
+      it('sparkle', 'Подсветить изменения', () => F.modes.changes(this)),
+      h('div', { class: 'menu-sep' }),
+      it('note', 'Комментарии и обсуждения', () => F.commentsPanel(this), 'Ctrl+Shift+C'),
+      it('layers', 'Слои', () => F.layersPanel(this)),
+      it('speaker', 'Читать страницу вслух', () => F.speech.toggle(this), 'Ctrl+Shift+Y'),
+      it('mic', 'Диктовка текста', () => F.dictation(this)),
+      h('div', { class: 'menu-sep' }),
+      it('info', 'Сочетания клавиш', () => F.helpDialog(this), 'F1'));
+  }
+  editImage() { return F.editImage(this); }
+  /** Масштаб листа по надписи в штампе текущей страницы. */
+  async detectScale() {
+    const page = this.active?.pages.find(p => p.uid === this.viewer.currentUid);
+    if (page?.kind !== 'pdf') return;
+    const r = await host.core('detect_scale', { src: page.src, index: page.index });
+    if (!r.scale) return toast('Масштаб на листе не найден — введите его вручную.', 'warn');
+    this.editor.setScale(r.scale);
+    toast(`Масштаб по штампу: ${r.text}${r.confident ? '' : ' (проверьте)'}`, 'ok');
+    return r;
+  }
+  // ---- слои
+  async loadLayers(path) {
+    if (!path || this.layersBySrc.has(path)) return;
+    this.layersBySrc.set(path, []);
+    try { const r = await host.core('layers', { path }); this.layersBySrc.set(path, r.layers); if (r.layers.length) this.refresh(); } catch {}
+  }
+  layerDefs(d) {
+    const out = new Map();
+    for (const s of new Set(d.pages.map(p => p.src).filter(Boolean))) for (const l of this.layersBySrc.get(s) || []) if (!out.has(l.name)) out.set(l.name, l);
+    return [...out.values()];
+  }
+  applyLayers(d, highlight = null) {
+    const st = d.layers ? Object.fromEntries(Object.entries(d.layers).map(([k, v]) => [k, v.on])) : null;
+    for (const s of new Set(d.pages.map(p => p.src).filter(Boolean))) if ((this.layersBySrc.get(s) || []).length) setLayerView(s, st, highlight);
+    for (const n of this.viewer.nodes.values()) n._key = null;
+    for (const c of this.thumbs.cells.values()) c._key = null;
+    this.viewer.render(); this.thumbs.render();
+  }
+  /** Документ из снимка автосохранения (после сбоя). */
+  restoreDoc(s) {
+    const doc = new Doc({ title: s.title, path: s.path });
+    doc.sourceName = s.sourceName; doc.pages = s.pages; doc.toc = s.toc || []; doc.marks = s.marks || null; doc.layers = s.layers || null; doc.scale = s.scale || 1;
+    doc.selection = new Set(doc.pages.length ? [doc.pages[0].uid] : []);
+    doc.history.counter = 1;                            // есть несохранённые изменения
+    this.addDoc(doc);
+    for (const p of new Set(doc.pages.map(x => x.src).filter(Boolean))) { this.loadFields(p, false); this.loadLayers(p); }
+    if (doc.layers) this.applyLayers(doc);
+    return doc;
   }
   recognize(uids) { return tools.recognize(this, uids); }
   detectFields(uids) { return tools.detectFields(this, uids); }
@@ -170,6 +243,8 @@ class App {
       this.thumbs.doc === doc && this.thumbs.render();
       this.refresh();
       if (cmd && cmd.label && cmd.toast !== false && doc === this.active) this.status(cmd.label);
+      if (cmd instanceof LayersCmd) this.applyLayers(doc, this.layerHighlight);
+      if (doc === this.active) this.commentsEl?._draw();
     });
     this.activate(doc);
   }
@@ -180,6 +255,7 @@ class App {
     }
     const i = this.docs.indexOf(doc);
     this.docs.splice(i, 1);
+    this.autosave.forget(doc);
     // активный документ не обнуляется до переключения: иначе обновление интерфейса на миг прячет
     // просмотр, и подгонка по ширине считает ширину окна нулевой (масштаб 10 %)
     if (this.active === doc && this.docs.length) this.activate(this.docs[Math.min(i, this.docs.length - 1)]);
@@ -208,6 +284,12 @@ class App {
       chip.className = `sig-chip ${sg?.length ? (sg.every(x => x.intact) && !d.history.dirty ? 'ok' : 'bad') : ''}`;
       chip.innerHTML = sg?.length ? icon('lock', 14) + `<span>${sg.every(x => x.intact) ? (d.history.dirty ? 'Подпись слетит при сохранении' : `Подписано (${sg.length})`) : 'Подпись нарушена'}</span>` : '';
       chip.title = sg?.length ? 'Цифровые подписи документа — подробнее' : '';
+    }
+    const lc = $('#layers-chip');
+    if (lc) {
+      const n = d ? this.layerDefs(d).length : 0;
+      lc.innerHTML = n ? icon('layers', 15) + `<span>Слои: ${n}</span>` : '';
+      lc.style.display = n ? '' : 'none';
     }
     const dc = $('#doc-chip');
     if (dc) {
@@ -278,7 +360,7 @@ class App {
           this.addDoc(doc);
           opened.push(doc);
           if (r.sigflags > 0) this.checkSignatures(doc, p);
-          if (!r.converted) this.loadFields(r.path);
+          if (!r.converted) { this.loadFields(r.path); this.loadLayers(r.path); }
           if (r.converted) toast(`«${name}» открыт как страницы (преобразован в PDF). Сохранение — в новый PDF.`, 'info', 5000);
         } catch (e) {
           toast(`Не удалось открыть «${p.split(/[\\/]/).pop()}»: ${e.message}`, 'error', 7000);
@@ -300,7 +382,7 @@ class App {
         try {
           const { r, pages } = await this.importPages(p);
           all.push(...pages);
-          if (!r.converted) this.loadFields(r.path, false);
+          if (!r.converted) { this.loadFields(r.path, false); this.loadLayers(r.path); }
           tocAdd.push({ level: 1, title: p.split(/[\\/]/).pop().replace(/\.[^.]+$/, ''), uid: pages[0]?.uid });
           for (const [level, title, idx] of r.toc || []) if (pages[idx]) tocAdd.push({ level: level + 1, title, uid: pages[idx].uid });
         } catch (e) { toast(`«${p.split(/[\\/]/).pop()}»: ${e.message}`, 'error', 7000); }
@@ -347,8 +429,8 @@ class App {
   dragEnded() { clearTimeout(this._tabT); this._tabDoc = null; for (const t of this.tabsEl.children) t.classList.remove('drop-hover'); }
 
   // ================================================================ команды со страницами
-  undo() { this.editor.finishText(); const c = this.active?.history.undo(); if (c) this.status(`Отменено: ${c.label}`); }
-  redo() { this.editor.finishText(); const c = this.active?.history.redo(); if (c) this.status(`Повторено: ${c.label}`); }
+  undo() { this.editor.finishText(); const c = this.active?.history.undo(); if (c) { this.status(`Отменено: ${c.label}`); F.sound('undo'); } }
+  redo() { this.editor.finishText(); const c = this.active?.history.redo(); if (c) { this.status(`Повторено: ${c.label}`); F.sound('undo'); } }
   rotate(delta) { const u = this.selectedUids(); if (u.length) this.active.run(new RotateCmd(this.active, u, delta)); }
   duplicate() { const u = this.selectedUids(); if (u.length) this.active.run(duplicateCmd(this.active, u)); }
   remove() {
@@ -405,7 +487,7 @@ class App {
   savePlan(doc, pages = doc.pages) {
     const hasToc = pages.some(p => p.tocPage);
     const body = hasToc ? pages.filter(p => !p.tocPage) : pages;
-    return { pages: doc.spec(body), toc: this.tocSpec(doc, body), toc_page: hasToc, marks: doc.marks || null, title: doc.title };
+    return { pages: doc.spec(body), toc: this.tocSpec(doc, body), toc_page: hasToc, marks: doc.marks || null, title: doc.title, layers: doc.layers || null };
   }
   async save(doc = this.active) {
     if (!doc) return false;
@@ -430,6 +512,8 @@ class App {
       doc.title = path.split(/[\\/]/).pop().replace(/\.pdf$/i, '');
       doc.signatures = null;
       doc.history.markClean();
+      this.autosave.forget(doc);
+      F.sound('ok');
       this.lastSave = r;
       if (r.redaction) {
         const rr = r.redaction;
@@ -644,6 +728,18 @@ class App {
       if (this.active && this.editor.onKey(e)) { e.preventDefault(); return; }
       const k = e.key, ctrl = e.ctrlKey || e.metaKey, d = this.active;
       const keys = [
+        [ctrl && !e.shiftKey && ['k', 'л'].includes(k.toLowerCase()), () => this.palette.open()],
+        [ctrl && e.shiftKey && ['p', 'з'].includes(k.toLowerCase()), () => this.palette.open()],
+        [ctrl && !e.shiftKey && ['l', 'д'].includes(k.toLowerCase()) && d, () => F.modes.present(this)],
+        [ctrl && e.shiftKey && ['h', 'р'].includes(k.toLowerCase()) && d, () => F.modes.reading(this)],
+        [ctrl && e.shiftKey && (k === '@' || k === '2' || e.code === 'Digit2') && d, () => F.modes.spread(this)],
+        [ctrl && e.shiftKey && ['f', 'а'].includes(k.toLowerCase()) && d, () => F.modes.focus(this)],
+        [ctrl && e.shiftKey && ['y', 'н'].includes(k.toLowerCase()) && d, () => F.speech.toggle(this)],
+        [ctrl && e.shiftKey && ['c', 'с'].includes(k.toLowerCase()) && d, () => F.commentsPanel(this)],
+        [ctrl && (k === ',' || k === 'б'), () => F.settingsDialog(this)],
+        [k === 'F1', () => F.helpDialog(this)],
+        [!ctrl && !e.altKey && ['z', 'я'].includes(k.toLowerCase()) && d, () => F.modes.magnifier(this)],
+        [k === 'Escape' && document.body.classList.contains('reading'), () => F.modes.reading(this, false)],
         [ctrl && !e.shiftKey && (k.toLowerCase() === 'f' || k.toLowerCase() === 'а') && d, () => this.search.open()],
         [ctrl && !e.shiftKey && (k.toLowerCase() === 'h' || k.toLowerCase() === 'р') && d, () => this.search.open(true)],
         [k === 'F3' && d, () => this.search.go(e.shiftKey ? -1 : 1)],
@@ -704,3 +800,4 @@ class App {
 window.app = new App();
 const info = await host.info();
 if (info.test) import('./test.js').then(m => m.run(window.app));
+else window.app.autosave.recover();                    // несохранённое после сбоя — предложить восстановить
