@@ -193,6 +193,29 @@ def test_misc():
     X.autosave_remove(k)
     check("автосохранение: запись, список, чтение, удаление", lst and lst[0]["pages"] == 1 and not lst[0]["missing"] and rd["title"] == "Док"
           and not [i for i in X.autosave_list()["items"] if i["key"] == k])
+    # диктовка: русская фраза голосом Windows (Irina) → Vosk
+    from docconv.core import speech as SP
+    st = SP.dictation_status()
+    if st["available"]:
+        import base64, subprocess, wave
+        wav = OUT / "dict.wav"
+        ps = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+              "$s.SelectVoice('Microsoft Irina Desktop'); $f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, "
+              "[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); "
+              f"$s.SetOutputToWaveFile('{wav}', $f); $s.Speak('Прошу согласовать договор поставки до пятницы.'); $s.Dispose()")
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], check=True, capture_output=True)
+        t0 = time.time()
+        SP.dictation_start(16000)
+        w, parts = wave.open(str(wav)), []
+        while (b := w.readframes(4800)):
+            r = SP.dictation_feed(base64.b64encode(b).decode())
+            parts.append(r["text"])
+        parts.append(SP.dictation_stop()["text"])
+        txt = " ".join(p for p in parts if p)
+        metrics["dictation_s"] = round(time.time() - t0, 2)
+        check("диктовка: русская речь распознаётся офлайн", txt == "прошу согласовать договор поставки до пятницы", f"«{txt}», {metrics['dictation_s']} с")
+    else:
+        check("диктовка: движок не установлен — сообщение о причине", bool(st.get("reason")), st.get("reason", ""))
     t = X.page_plain(str(PAGES / "pages_100.pdf"), 0)["text"]
     check("текст страницы для озвучивания", "Позиция 1: деталь 1" in t, t[:60].replace("\n", " | "))
 

@@ -255,10 +255,27 @@ export async function runStage4(app, { D, TMP, root, check, mouse, drag: drag0, 
     check('чтение вслух: остановка той же клавишей', !speechSynthesis.speaking && !document.querySelector('.tts-bar'));
     const st = await core('dictation_status', {});
     S.dictation = st;
-    const dp = F.dictation(app);
-    await until(() => document.querySelector('.modal-back.in'), 3000); await sleep(100);
-    check('диктовка: без движка — понятное сообщение', !st.available ? /Vosk/.test(document.querySelector('.modal-back.in').textContent) : true, st.reason || 'доступна');
-    await okDialog(); await dp;
+    if (!st.available) {
+      const dp = F.dictation(app);
+      await until(() => document.querySelector('.modal-back.in'), 3000); await sleep(100);
+      check('диктовка: без движка — понятное сообщение', /Vosk/.test(document.querySelector('.modal-back.in').textContent), st.reason);
+      await okDialog(); await dp;
+    } else if ((await window.host.info()).fakeAudio) {
+      // «микрофон» — файл WAV с русской фразой (--fake-audio), текст набирается в текстовый блок
+      await at(doc, 0, 500);
+      await focusViewer(); await key('T');
+      await click(P(doc, 0, 300, 500));
+      await until(() => ed.editing?.el, 4000);
+      const t0 = performance.now();
+      await F.dictation(app);
+      await until(() => /согласовать договор поставки/.test(ed.editing?.el?.textContent || ''), 25000).catch(() => {});
+      S.dictation_ui_ms = Math.round(performance.now() - t0);
+      await F.dictation(app); await sleep(300);
+      const txt = ed.editing?.el?.textContent || '';
+      check('диктовка: речь с микрофона набирается в текстовый блок', /прошу согласовать договор поставки до пятницы/.test(txt), `«${txt.slice(0, 80)}», ${S.dictation_ui_ms} мс`);
+      check('диктовка: остановка той же командой', !document.querySelector('.tts-bar.dict'));
+      ed.finishText(true);
+    }
     const sp = F.settingsDialog(app);
     await until(() => document.querySelector('.modal-back.in .settings'), 3000); await sleep(150);
     const nameInp = document.querySelector('.modal-back.in .settings input[type=text]');

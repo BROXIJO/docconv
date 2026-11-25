@@ -85,8 +85,10 @@ cd studio; .\node_modules\electron\dist\electron.exe . --test-scenario=..\out\st
 - **Выпрямление и очистка сканов**: перекос, пыль, тёмные края сканера, лишние поля.
 - **Автосохранение** несохранённых документов и восстановление после сбоя при следующем запуске.
 - **Чтение вслух** (Ctrl+Shift+Y) голосами Windows (русские — Irina, Pavel), с переходом на следующую страницу.
-  **Диктовка** — через офлайн-движок Vosk, если он установлен (`pip install vosk` и русская модель
-  vosk-model-small-ru-0.22 в `%LOCALAPPDATA%\docconv\vosk`).
+  **Диктовка** (меню «Вид» или Ctrl+K → «Диктовка») — без интернета, движок Vosk с русской моделью
+  vosk-model-small-ru-0.22 (`pip install vosk`, модель — в `%LOCALAPPDATA%\docconv\vosk`). Текст вставляется
+  в поле, где стоит курсор: текстовый блок, правку строки, поле формы, заметку.
+  Автотест подаёт вместо микрофона WAV: `--fake-audio=путь.wav` (только в режиме `--test-scenario`).
 
 ```powershell
 .\.venv\Scripts\python.exe tests\test_core_stage4.py                                      # ядро этапа 4

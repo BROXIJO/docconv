@@ -12,6 +12,13 @@ const ROOT = path.resolve(__dirname, '..');
 const UI = path.join(__dirname, 'renderer');
 const PDFJS = path.join(__dirname, 'node_modules', 'pdfjs-dist');
 const TEST_OUT = (process.argv.find(a => a.startsWith('--test-scenario=')) || '').split('=').slice(1).join('=');
+// только для автотестов: звук «микрофона» из файла WAV (проверка диктовки без человека у микрофона)
+const FAKE_AUDIO = TEST_OUT ? (process.argv.find(a => a.startsWith('--fake-audio=')) || '').split('=').slice(1).join('=') : '';
+if (FAKE_AUDIO) {
+  app.commandLine.appendSwitch('use-fake-device-for-media-stream');
+  app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
+  app.commandLine.appendSwitch('use-file-for-fake-audio-capture', FAKE_AUDIO);
+}
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
@@ -155,7 +162,7 @@ ipcMain.handle('dialog:dir', async (_e, opts) => {
 ipcMain.handle('shell:show', (_e, p) => shell.showItemInFolder(p));
 ipcMain.handle('app:close-confirmed', () => { win.forceClose = true; win.close(); });
 const TEST_PART = (process.argv.find(a => a.startsWith('--test-part=')) || '').split('=')[1] || 'all';
-ipcMain.handle('app:info', () => ({ test: !!TEST_OUT, part: TEST_PART, root: ROOT, version: require('./package.json').version }));
+ipcMain.handle('app:info', () => ({ test: !!TEST_OUT, part: TEST_PART, fakeAudio: !!FAKE_AUDIO, root: ROOT, version: require('./package.json').version }));
 
 // ---- автоматические замеры: настоящие события мыши и снимки окна
 ipcMain.handle('test:mouse', async (_e, events) => {

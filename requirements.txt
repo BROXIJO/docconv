@@ -7,4 +7,9 @@ lxml
 pillow
 numpy
 pytesseract      # обёртка над Tesseract OCR (ставится отдельно, rus — в third_party/tessdata)
+fonttools        # MIT — урезка шрифтов перед вставкой
+pikepdf          # MPL 2.0 — линеаризация
+pyHanko[opentype] # MIT — цифровая подпись (.pfx/.p12)
+vosk             # Apache 2.0 — диктовка офлайн; модель vosk-model-small-ru-0.22 (Apache 2.0, ~45 МБ)
+                 # распаковать в %LOCALAPPDATA%\docconv\vosk\  (https://alphacephei.com/vosk/models)
 # Внешние программы: LibreOffice (обратный рендер DOCX/XLSX → PDF), Tesseract OCR 5.4
