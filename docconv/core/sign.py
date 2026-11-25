@@ -56,9 +56,20 @@ def sign_pdf(path: str, out: str, pfx: str, password: str, page: int = 0, rect: 
     name = signer.signing_cert.subject.native.get("common_name") or signer.signing_cert.subject.human_friendly
     with pymupdf.open(path) as d:
         pg = d[page]
-        existing = [w.field_name for p in d for w in (p.widgets() or []) if w.field_type == pymupdf.PDF_WIDGET_TYPE_SIGNATURE]
+        sigs = [(i, w) for i, p in enumerate(d) for w in (p.widgets() or []) if w.field_type == pymupdf.PDF_WIDGET_TYPE_SIGNATURE]
+        existing = [w.field_name for _, w in sigs]
         box = None
-        if rect:
+        into = next(((i, w) for i, w in sigs if field and w.field_name == field), None)
+        if into:
+            # подпись в готовое поле формы: его рамка — рамка штампа
+            pg = d[into[0]]
+            wr = into[1].rect * pg.rotation_matrix if pg.rotation else into[1].rect
+            rect = list(wr.normalize())
+            page = into[0]
+            mb = pg.mediabox
+            r = into[1].rect
+            box = (r.x0 + mb.x0, mb.y1 - r.y1, r.x1 + mb.x0, mb.y1 - r.y0)
+        elif rect:
             # из системы видимой страницы (верх-лево) в систему PDF (низ-лево, без поворота)
             r = pymupdf.Rect(rect) * pg.derotation_matrix if pg.rotation else pymupdf.Rect(rect)
             mb = pg.mediabox
@@ -80,7 +91,7 @@ def sign_pdf(path: str, out: str, pfx: str, password: str, page: int = 0, rect: 
                                      background_layout=layout.SimpleBoxLayoutRule(
                                          x_align=layout.AxisAlignment.ALIGN_MID, y_align=layout.AxisAlignment.ALIGN_MID,
                                          inner_content_scaling=layout.InnerScaling.STRETCH_FILL))
-    spec = fields.SigFieldSpec(sig_field_name=field, on_page=page, box=box)
+    spec = None if into else fields.SigFieldSpec(sig_field_name=field, on_page=page, box=box)
     src = path
     if os.path.abspath(path) == os.path.abspath(out):
         src = tempfile.mktemp(suffix=".pdf")

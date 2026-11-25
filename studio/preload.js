@@ -2,7 +2,9 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('host', {
-  core: (method, params) => ipcRenderer.invoke('core', method, params),
+  // ошибка ядра — с чистым текстом (без «Error invoking remote method…»)
+  core: (method, params) => ipcRenderer.invoke('core', method, params)
+    .catch(e => { throw new Error(String(e.message).replace(/^Error invoking remote method '[^']+':\s*(Error:\s*)?/, '')); }),
   onCoreEvent: cb => ipcRenderer.on('core-event', (_e, msg) => cb(msg)),
   openDialog: opts => ipcRenderer.invoke('dialog:open', opts),
   saveDialog: opts => ipcRenderer.invoke('dialog:save', opts),

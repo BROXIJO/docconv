@@ -1,4 +1,5 @@
 // Просмотр страниц: непрерывная вертикальная прокрутка, виртуализация, плавный масштаб.
+import { rotMatrix } from './edits.js';
 import { cached, pause, renderPage, resume } from './pdf.js';
 import { fitBox } from './thumbs.js';
 import { h } from './ui.js';
@@ -69,6 +70,7 @@ export class Viewer {
   fitWidth() {
     if (!this.doc || !this.doc.pages.length) return;
     const maxW = Math.max(...this.doc.pages.slice(0, 200).map(p => ((p.rotate || 0) % 180 ? p.h : p.w) * PT));
+    if (!this.el.clientWidth) { this.fit = true; return; }     // просмотр скрыт — подгонка при появлении (ResizeObserver)
     this.zoom = Math.max(0.1, (this.el.clientWidth - 2 * PAD - 12) / maxW);
     this.fit = true;
     this.layout();
@@ -171,6 +173,24 @@ export class Viewer {
   refreshOverlays() {
     for (const n of this.nodes.values()) n._ovKey = null;
     this.render();
+  }
+  /** Прокрутить так, чтобы область страницы (пункты, система исходной страницы) была видна. */
+  scrollToRect(uid, rect, smooth = true) {
+    if (!this.doc) return;
+    const i = this.doc.indexOf(uid);
+    if (i < 0 || !this.offsets[i]) return;
+    const page = this.doc.pages[i], o = this.offsets[i];
+    const k = o.w / ((page.rotate || 0) % 180 ? page.h : page.w);
+    const m = rotMatrix(page);
+    const a = m.transformPoint(new DOMPoint(rect[0], rect[1])), b = m.transformPoint(new DOMPoint(rect[2], rect[3]));
+    const y0 = o.y + Math.min(a.y, b.y) * k, y1 = o.y + Math.max(a.y, b.y) * k;
+    const innerW = parseFloat(this.inner.style.width) || this.el.clientWidth;
+    const x0 = Math.round((innerW - o.w) / 2) + Math.min(a.x, b.x) * k;
+    const top = this.el.scrollTop, h = this.el.clientHeight;
+    const opts = { behavior: smooth ? 'smooth' : 'auto' };
+    if (y0 < top + 40 || y1 > top + h - 40) opts.top = Math.max(0, y0 - h * 0.35);
+    if (x0 < this.el.scrollLeft || x0 > this.el.scrollLeft + this.el.clientWidth - 60) opts.left = Math.max(0, x0 - 60);
+    if (opts.top !== undefined || opts.left !== undefined) this.el.scrollTo(opts);
   }
   scrollToUid(uid, smooth = true) {
     if (!this.doc) return;

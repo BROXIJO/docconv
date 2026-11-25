@@ -129,8 +129,11 @@ def _font() -> Optional[str]:
 
 
 def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: bool = False,
-             progress: Progress = None, linearize: bool = False) -> dict:
-    """Собирает PDF из ссылок на страницы. Закладки исходных файлов переносятся на новые номера."""
+             progress: Progress = None, linearize: bool = False, marks: Optional[dict] = None,
+             sanitize: Optional[dict] = None, title: str = "") -> dict:
+    """Собирает PDF из ссылок на страницы. Закладки исходных файлов переносятся на новые номера.
+    marks — оформление (водяной знак, колонтитулы, номера, Bates; см. marks.py);
+    sanitize — удаление скрытых данных: {"metadata", "attachments", "javascript"} (bool)."""
     t0 = time.time()
     total = len(pages)
     # сохранение поверх исходного файла: сначала снимок исходника (он открыт в редакторе и в истории отмены)
@@ -186,12 +189,23 @@ def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: 
             np_ = dst.new_page(pno=k if k < dst.page_count else -1, width=w, height=h)
             if kind == "separator":
                 _separator(np_, pg_.get("title", ""))
+    # select() теряет список полей формы (/AcroForm /Fields) — поля оставались бы «сиротами»
+    if any(_has_fields(d) for d in opened.values()):
+        _rebuild_fields(dst, opened[sources[0]] if len(sources) == 1 else None)
     # 4) правки содержимого (текст, объекты, аннотации) — до поворота, в системе исходной страницы
+    redacted = []                                     # [(номер страницы, сведения о сокрытии)]
+    title = title or Path(out).stem
+    inserted = bool(marks) or any(e.get("type") in ("text", "textedit", "ocr") for p in pages for e in p.get("edits") or ())
+    if inserted:                                      # урезанные копии шрифтов — до вставки текста
+        from .edits import collect_chars, prepare_fonts
+        prepare_fonts(collect_chars(pages, marks, title))
     if any(pg_.get("edits") for pg_ in pages):
         from .edits import apply_edits
         for k, pg_ in enumerate(pages):
             if pg_.get("edits"):
-                apply_edits(dst[k], pg_["edits"])
+                info = apply_edits(dst[k], pg_["edits"])
+                if info.get("areas"):
+                    redacted.append((k, info))
             if progress and k % 50 == 0:
                 progress(k, total, "Применение правок")
     for k, pg_ in enumerate(pages):
@@ -205,20 +219,36 @@ def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: 
     if toc is None:
         toc = []
         for src, d in opened.items():
-            for lvl, title, page in d.get_toc(simple=True):
+            for lvl, t_, page in d.get_toc(simple=True):
                 np_ = newpos.get((src, page - 1))
                 if np_ is not None:
-                    toc.append([lvl, title, np_])
+                    toc.append([lvl, t_, np_])
         toc.sort(key=lambda e: e[2])
     toc = _fix_levels(toc)
+    shift = 0
     if toc_page and toc:
         shift = _insert_toc_page(dst, toc)
         toc = [[1, "Содержание", 0]] + [[l, t, p + shift] for l, t, p in toc]
     if toc:
         dst.set_toc([[l, t, p + 1] for l, t, p in toc])
+    marked = 0
+    if marks:
+        from .marks import apply_marks
+        marked = apply_marks(dst, marks, title)
+    if inserted:
+        from .edits import clear_fonts, finalize_fonts
+        clear_fonts()
+        finalize_fonts(dst)
+    if redacted or sanitize:
+        # эскизы страниц (/Thumb) могли бы показать скрытое; остальное — по выбору пользователя
+        sz = sanitize or {}
+        dst.scrub(attached_files=bool(sz.get("attachments")), embedded_files=bool(sz.get("attachments")),
+                  clean_pages=False, hidden_text=False, javascript=bool(sz.get("javascript")),
+                  metadata=bool(sz.get("metadata")), xml_metadata=bool(sz.get("metadata")), redactions=False,
+                  remove_links=False, reset_fields=False, reset_responses=False, thumbnails=True)
     n = dst.page_count
     tmp = out + ".tmp"
-    dst.save(tmp, garbage=3, deflate=True, deflate_images=False)
+    dst.save(tmp, garbage=4 if redacted else 3, deflate=True, deflate_images=False)
     dst.close()
     for d in opened.values():                         # закрыть исходники до замены файла (Windows)
         d.close()
@@ -228,8 +258,73 @@ def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: 
             pk.save(out + ".lin", linearize=True)
         os.replace(out + ".lin", tmp)
     _replace(tmp, out)
-    return {"path": out, "pages": n, "size": os.path.getsize(out), "seconds": round(time.time() - t0, 3),
-            "remap": remap}
+    res = {"path": out, "pages": n, "size": os.path.getsize(out), "seconds": round(time.time() - t0, 3),
+           "remap": remap, "marked": marked}
+    if redacted:
+        # проверка уже записанного файла: под областями ничего не осталось
+        from .edits import verify_redactions
+        check = verify_redactions(out, [{"page": k + shift, "areas": info["areas"]} for k, info in redacted])
+        res["redaction"] = {"pages": len(redacted), "areas": sum(len(i["areas"]) for _, i in redacted),
+                            "chars": sum(i.get("chars", 0) for _, i in redacted), **check}
+    return res
+
+
+def preview_marks(page: dict, marks: dict, number: int = 0, total: int = 1, title: str = "", width: int = 600) -> dict:
+    """Предпросмотр оформления одной страницы (PNG в base64) — номер и всего страниц задаются явно."""
+    import base64
+    from .marks import apply_marks
+    with tempfile.TemporaryDirectory(prefix="docconv_prev_") as tmp:
+        p = str(Path(tmp) / "p.pdf")
+        assemble([page], p)
+        from .edits import clear_fonts, collect_chars, prepare_fonts
+        prepare_fonts(collect_chars([page], marks, title))
+        with pymupdf.open(p) as d:
+            try:
+                apply_marks(d, marks, title, first=number, total=total)
+            finally:
+                clear_fonts()
+            pg = d[0]
+            pix = pg.get_pixmap(matrix=pymupdf.Matrix(width / pg.rect.width, width / pg.rect.width), alpha=False)
+            data = base64.b64encode(pix.tobytes("png")).decode()
+    return {"png": "data:image/png;base64," + data, "w": pix.width, "h": pix.height}
+
+
+def _has_fields(doc: pymupdf.Document) -> bool:
+    k, v = doc.xref_get_key(doc.pdf_catalog(), "AcroForm/Fields")
+    return k == "array" and "R" in v
+
+
+def _rebuild_fields(dst: pymupdf.Document, src: Optional[pymupdf.Document]):
+    """Список полей формы по виджетам страниц: корневые поля (выше по /Parent) в /AcroForm /Fields.
+    Для одного исходника переносятся и общие настройки формы (/DA, /DR, /NeedAppearances)."""
+    roots: list[int] = []
+    seen = set()
+    for page in dst:
+        for w in page.widgets() or []:
+            x, guard = w.xref, 0
+            while guard < 32:
+                k, v = dst.xref_get_key(x, "Parent")
+                if k != "xref":
+                    break
+                x = int(v.split()[0]); guard += 1
+            if x not in seen:
+                seen.add(x); roots.append(x)
+    if not roots:
+        return
+    cat = dst.pdf_catalog()
+    k, v = dst.xref_get_key(cat, "AcroForm")
+    if k == "xref":
+        af = int(v.split()[0])
+    else:
+        af = dst.get_new_xref()
+        dst.update_object(af, v if k == "dict" else "<<>>")
+        dst.xref_set_key(cat, "AcroForm", f"{af} 0 R")
+    dst.xref_set_key(af, "Fields", "[" + " ".join(f"{x} 0 R" for x in roots) + "]")
+    if src is not None:
+        for key in ("DA", "DR", "NeedAppearances", "SigFlags"):
+            sk, sv = src.xref_get_key(src.pdf_catalog(), f"AcroForm/{key}")
+            if sk not in ("null",) and dst.xref_get_key(af, key)[0] == "null":
+                dst.xref_set_key(af, key, f"({sv})" if sk == "string" else sv)
 
 
 def _replace(tmp: str, out: str, tries: int = 8):

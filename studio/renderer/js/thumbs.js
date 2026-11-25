@@ -135,6 +135,8 @@ export class ThumbPanel {
       if (cell.style.transform !== tr) cell.style.transform = tr;
       const num = numbers ? k + 1 : d + 1;
       if (cell._num !== num) { cell._num = num; cell.querySelector('.thumb-num').textContent = num; }
+      const hc = this.app.search?.countFor(page.uid) || 0;          // найдено на странице
+      if (cell._hits !== hc) { cell._hits = hc; const b = cell.querySelector('.thumb-hits'); b.textContent = hc > 99 ? '99+' : hc || ''; b.classList.toggle('show', hc > 0); }
       const sel = this.doc.selection.has(page.uid);
       cell.classList.toggle('selected', sel);
       cell.classList.toggle('current', this.app.viewer?.currentUid === page.uid);
@@ -152,7 +154,7 @@ export class ThumbPanel {
     if (cell) return cell;
     cell = this.pool.pop() || this.makeCell();
     cell.dataset.uid = page.uid;
-    cell._key = null; cell._num = null;
+    cell._key = null; cell._num = null; cell._hits = -1;
     cell.classList.add('fresh');                         // новая ячейка не «едет» из угла
     requestAnimationFrame(() => requestAnimationFrame(() => cell.classList.remove('fresh')));
     this.inner.append(cell);
@@ -161,7 +163,7 @@ export class ThumbPanel {
   }
   makeCell() {
     const canvas = h('canvas', { class: 'thumb-canvas' });
-    return h('div', { class: 'thumb' }, h('div', { class: 'thumb-frame' }, canvas), h('div', { class: 'thumb-num' }));
+    return h('div', { class: 'thumb' }, h('div', { class: 'thumb-frame' }, canvas), h('div', { class: 'thumb-num' }), h('div', { class: 'thumb-hits', title: 'Найдено на странице' }));
   }
   recycle(uid) {
     const cell = this.cells.get(uid);

@@ -197,6 +197,12 @@ export async function run(app) {
   } catch (e) {
     check('сценарий правки выполнен без исключений', false, e.stack || String(e));
   }
+  if (info.part === 'all' || info.part === 'stage3') try {
+    const { runStage3 } = await import('./test_stage3.js');
+    await runStage3(app, { D, TMP, root: info.root, check, mouse, drag, click, report });
+  } catch (e) {
+    check('сценарий этапа 3 выполнен без исключений', false, e.stack || String(e));
+  }
   report.failed = report.checks.filter(c => !c.ok).length;
   report.finished = new Date().toISOString();
   await window.host.test.done(report);

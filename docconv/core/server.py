@@ -29,32 +29,67 @@ def send(obj: dict):
         PROTO.write(json.dumps(obj, ensure_ascii=False) + "\n")
 
 
+class Cancelled(Exception):
+    """Операция отменена пользователем."""
+
+
+CANCEL = threading.Event()
+
+
 def _methods():
     from ..paths import MissingTool  # noqa: F401
     from . import pages
+    from .batch import export_file
 
-    def export(pages_, out, format="docx", stamp_mode="header"):
-        """Конвертация в DOCX/XLSX с фиксированной версткой (функция исходного конвертера)."""
+    def export(pages_, out, format="docx", stamp_mode="header", marks=None):
         import tempfile
         from pathlib import Path
-        from ..convert import analyze
         with tempfile.TemporaryDirectory(prefix="docconv_export_") as tmp:
             src = str(Path(tmp) / "doc.pdf")
-            pages.assemble(pages_, src)
-            an = analyze(src)
-            if format == "docx":
-                from ..docx_writer import DocxOptions, write_docx
-                write_docx(an.layouts, an.fonts, src, Path(out), DocxOptions(stamp_mode=stamp_mode))
-            else:
-                from ..xlsx_writer import write_xlsx
-                write_xlsx(an, Path(out))
-            issues = [i.__dict__ for i in an.model.issues]
-        return {"path": out, "issues": issues}
+            pages.assemble(pages_, src, marks=marks)
+            return export_file(src, out, format, stamp_mode)
 
-    from . import edits, sign
+    def optimize_doc(pages_, out, dpi=150, quality=75, linearize=False, toc=None, toc_page=False, marks=None, progress=None):
+        """Сохранить документ сжатым (сборка со всеми правками → сжатие)."""
+        tmp = out + ".asm.pdf"
+        try:
+            pages.assemble(pages_, tmp, toc=toc, toc_page=toc_page, marks=marks, progress=progress)
+            if progress:
+                progress(1, 2, "Сжатие изображений и шрифтов")
+            return batch.optimize(tmp, out, dpi, quality, linearize)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+    def compare_docs(a, b, a_pages=None, b_pages=None, text=True, visual=True, progress=None):
+        """Сравнение: стороны — файлы или документы редактора (собираются во временные PDF)."""
+        import tempfile
+        from pathlib import Path
+        tmp = Path(tempfile.gettempdir()) / "docconv_compare"
+        tmp.mkdir(exist_ok=True)
+        stamp = int(time.time() * 1000)
+        if a_pages:
+            a = str(tmp / f"a-{stamp}.pdf"); pages.assemble(a_pages, a)
+        if b_pages:
+            b = str(tmp / f"b-{stamp}.pdf"); pages.assemble(b_pages, b)
+        return compare.compare(a, b, text, visual, progress)
+
+    from . import batch, compare, edits, forms, search, sign
 
     return {
         "ping": lambda: {"ok": True, "pid": os.getpid()},
+        "search": search.search,
+        "ocr_pages": search.ocr_pages,
+        "replace_plan": search.replace_plan,
+        "form_fields": forms.form_fields,
+        "detect_fields": forms.detect_fields,
+        "verify_redactions": edits.verify_redactions,
+        "preview_marks": pages.preview_marks,
+        "compare": compare_docs,
+        "compare_report": compare.compare_report,
+        "optimize": optimize_doc,
+        "batch": batch.batch,
+        "list_inputs": batch.list_inputs,
         "page_objects": edits.page_objects,
         "fonts_available": edits.fonts_available,
         "page_annots": edits.page_annots,
@@ -84,15 +119,18 @@ def main():
             name = req.get("method")
             params = req.get("params") or {}
             t0 = time.time()
+            CANCEL.clear()
 
             def progress(done, total, text=""):
+                if CANCEL.is_set():
+                    raise Cancelled("Операция отменена.")
                 send({"event": "progress", "id": rid, "done": done, "total": total, "text": text})
             try:
                 fn = methods[name]
                 kwargs = dict(params)
                 if "progress" in inspect.signature(fn).parameters:
                     kwargs["progress"] = progress
-                if name == "export" and "pages" in kwargs:
+                if "pages" in kwargs and "pages_" in inspect.signature(fn).parameters:
                     kwargs["pages_"] = kwargs.pop("pages")
                 res = fn(**kwargs)
                 send({"id": rid, "result": res, "ms": round((time.time() - t0) * 1000)})
@@ -114,6 +152,10 @@ def main():
             continue
         if req.get("method") == "shutdown":
             break
+        if req.get("method") == "cancel":                  # вне очереди: прервать текущую длительную операцию
+            CANCEL.set()
+            send({"id": req.get("id"), "result": {"ok": True}})
+            continue
         jobs.put(req)
 
 

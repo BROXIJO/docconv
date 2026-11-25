@@ -41,6 +41,7 @@ export class Doc {
     this.path = path;                 // путь сохранения (PDF)
     this.pages = [];
     this.toc = [];                    // закладки [{level, title, uid}]
+    this.marks = null;                // оформление при сохранении (MarksCmd)
     this.history = new History(500);
     this.selection = new Set();
     this.listeners = new Set();
@@ -77,6 +78,25 @@ export class EditCmd {
   undo() { this.set(this.prev); }
 }
 export const editId = () => `e${Date.now().toString(36)}${(++seq).toString(36)}`;
+
+/** Правки многих страниц одним шагом истории (заменить все, скрыть все найденные, OCR, поля формы).
+ *  next: Map uid → новый список правок. */
+export class MultiEditCmd {
+  constructor(doc, next, label) { this.doc = doc; this.next = next; this.prev = null; this.label = label; }
+  set(map) { this.doc.pages = this.doc.pages.map(p => map.has(p.uid) ? { ...p, edits: map.get(p.uid), ev: ++EV } : p); }
+  do() {
+    if (!this.prev) { this.prev = new Map(); for (const p of this.doc.pages) if (this.next.has(p.uid)) this.prev.set(p.uid, p.edits || []); }
+    this.set(this.next);
+  }
+  undo() { this.set(this.prev); }
+}
+
+/** Оформление документа при сохранении (водяной знак, колонтитулы, номера, Bates). */
+export class MarksCmd {
+  constructor(doc, marks, label) { this.doc = doc; this.next = marks; this.prev = doc.marks || null; this.label = label; }
+  do() { this.doc.marks = this.next; this.doc.marksRev = (this.doc.marksRev || 0) + 1; }
+  undo() { this.doc.marks = this.prev; this.doc.marksRev = (this.doc.marksRev || 0) + 1; }
+}
 
 // --------------------------------------------------------------- команды
 class ReorderCmd {

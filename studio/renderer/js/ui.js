@@ -65,11 +65,17 @@ export async function confirm(title, text, ok = 'Да', cancel = 'Отмена')
 // ------------------------------------------------------------------ ход длительной операции
 export const busy = {
   count: 0,
-  start(title, text = '') {
+  start(title, text = '', cancel = false) {
     this.count++;
     $('#busy-title').textContent = title;
     $('#busy-text').textContent = text;
     $('#busy-bar').style.width = '0%';
+    const c = $('#busy-cancel');
+    if (c) {
+      c.style.display = cancel ? '' : 'none'; c.disabled = false; c.textContent = 'Отменить';
+      // ядро прерывает длительную операцию на ближайшем шаге (страница, файл)
+      c.onclick = () => { c.disabled = true; c.textContent = 'Отмена…'; window.host.core('cancel', {}).catch(() => {}); };
+    }
     $('#busy').classList.add('in');
   },
   progress(done, total, text) {
@@ -79,8 +85,8 @@ export const busy = {
   stop() { this.count = Math.max(0, this.count - 1); if (!this.count) $('#busy').classList.remove('in'); },
 };
 
-export async function withBusy(title, text, fn) {
-  busy.start(title, text);
+export async function withBusy(title, text, fn, opts = {}) {
+  busy.start(title, text, !!opts.cancel);
   try { return await fn(); } finally { busy.stop(); }
 }
 

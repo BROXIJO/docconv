@@ -3,7 +3,9 @@ import { icon } from './icons.js';
 import { Doc, RotateCmd, blankPage, deleteCmd, duplicateCmd, insertCmd, pageRef, separatorPage } from './model.js';
 import { Editor, rotMatrix } from './edits.js';
 import { forget } from './pdf.js';
+import { SearchPanel } from './search.js';
 import { ThumbPanel } from './thumbs.js';
+import * as tools from './tools.js';
 import { $, busy, confirm, dialog, field, fmtSize, h, plural, prompt, toast, withBusy } from './ui.js';
 import { Viewer } from './viewer.js';
 
@@ -22,6 +24,8 @@ class App {
     this.thumbs = new ThumbPanel($('#thumbs-scroll'), this);
     this.viewer = new Viewer($('#viewer'), this);
     this.editor = new Editor(this);
+    this.fieldsBySrc = new Map();                      // поля формы исходных файлов: путь → [[поля стр.1], …]
+    this.search = new SearchPanel(this);
     this.bindKeys();
     this.bindDrop();
     host.onCoreEvent(ev => { if (ev.event === 'progress') busy.progress(ev.done, ev.total, ev.text); });
@@ -72,6 +76,16 @@ class App {
       sep(),
       b('certificate', 'Цифровая подпись сертификатом (.pfx / .p12)', () => this.signDigital(), { label: 'Подписать', act: 'doc' }),
       h('span', { class: 'sig-chip', id: 'sig-chip', onclick: () => this.showSignatures() }),
+      sep(),
+      b('search', 'Найти и заменить (Ctrl+F)', () => this.search.open(), { act: 'doc', label: 'Найти' }),
+      // панель прокручивается по горизонтали (и обрезает вложенное) — меню ставится поверх окна
+      h('div', { class: 'dropdown' }, h('button', { class: 'tool', title: 'Инструменты', onclick: e => {
+        const dd = e.currentTarget.parentElement, r = e.currentTarget.getBoundingClientRect(), m = dd.querySelector('.menu');
+        m.style.left = `${Math.min(r.left, innerWidth - 340)}px`; m.style.top = `${r.bottom + 6}px`;
+        dd.classList.toggle('open');
+      },
+        html: icon('tools', 18) + '<span>Инструменты</span>' + icon('chevron-down', 14) }), this.toolsMenu()),
+      h('span', { class: 'doc-chip', id: 'doc-chip' }),
       h('div', { class: 'spacer' }),
       b('zoom-out', 'Уменьшить (Ctrl+−)', () => this.viewer.zoomBy(1 / 1.2), { act: 'doc' }),
       h('button', { class: 'tool zoom-label', id: 'zoom-label', title: 'Натуральный размер (Ctrl+0)', onclick: () => this.viewer.setZoom(1), 'data-act': 'doc' }, '100 %'),
@@ -88,6 +102,40 @@ class App {
           h('p', { class: 'muted' }, 'PDF, DOCX, XLSX, PNG, JPG, TIFF — несколько файлов откроются вкладками'),
           h('button', { class: 'btn primary big', onclick: () => this.openDialog(), html: icon('open', 18) + '<span>Выбрать файлы</span>' }),
           h('span', { class: 'hint' }, 'Ctrl+O'))));
+  }
+
+  toolsMenu() {
+    const it = (ic, text, fn, need = 'doc', hot = '') => h('button', { 'data-need': need === 'doc' ? 'doc' : null, onclick: () => { document.querySelectorAll('.dropdown.open').forEach(x => x.classList.remove('open')); fn(); },
+      html: icon(ic, 18) + `<span>${text}</span>` + (hot ? `<kbd>${hot}</kbd>` : '') });
+    return h('div', { class: 'menu tools-menu' },
+      it('replace', 'Найти и заменить', () => this.search.open(true), 'doc', 'Ctrl+H'),
+      it('ocr', 'Распознать текст сканов (OCR)', () => this.recognize(this.selectedUids().length > 1 ? this.selectedUids() : null)),
+      it('field', 'Найти поля формы на странице', () => this.detectFields()),
+      it('redact', 'Скрыть персональные данные…', () => { this.search.open(); this.search.menu.parentElement.classList.add('open'); }),
+      h('div', { class: 'menu-sep' }),
+      it('stamp', 'Водяной знак, колонтитулы, номера…', () => tools.marksDialog(this)),
+      it('compare', 'Сравнить версии…', () => tools.compareDialog(this)),
+      it('compress', 'Уменьшить размер файла…', () => tools.optimizeDialog(this)),
+      h('div', { class: 'menu-sep' }),
+      it('batch', 'Пакетная обработка файлов…', () => tools.batchDialog(this), 'none'));
+  }
+  recognize(uids) { return tools.recognize(this, uids); }
+  detectFields(uids) { return tools.detectFields(this, uids); }
+  confirmRedact(text) { return confirm('Сокрытие данных', text, 'Пометить', 'Отмена'); }
+  fieldsOf(page) { return this.fieldsBySrc.get(page.src)?.[page.index]; }
+  /** Поля формы файла (AcroForm) — для заполнения на странице. */
+  async loadFields(path, announce = true) {
+    if (!path || this.fieldsBySrc.has(path)) return;
+    this.fieldsBySrc.set(path, null);
+    try {
+      const r = await host.core('form_fields', { path });
+      if (!r.count) return;
+      this.fieldsBySrc.set(path, r.pages);
+      this.editor.fieldsRev++;
+      this.viewer.refreshOverlays();
+      const fillable = r.pages.flat().filter(f => f.type !== 'signature' && !f.readonly).length;
+      if (announce && fillable) toast(`В документе ${fillable} ${plural(fillable, 'поле', 'поля', 'полей')} формы — заполняйте прямо на странице. Значения сохранятся в PDF.`, 'info', 6000);
+    } catch (e) { console.warn('form_fields', e.message); }
   }
 
   // ================================================================ вкладки
@@ -110,6 +158,7 @@ class App {
     this.active = doc;
     this.thumbs.setDoc(doc);
     this.viewer.setDoc(doc);
+    if (this.search?.isOpen) this.search.run(); else this.search?.clear();
     this.refresh();
   }
   addDoc(doc) {
@@ -131,8 +180,10 @@ class App {
     }
     const i = this.docs.indexOf(doc);
     this.docs.splice(i, 1);
-    if (this.active === doc) { this.active = null; this.activate(this.docs[Math.min(i, this.docs.length - 1)]); }
-    if (!this.docs.length) { this.thumbs.setDoc(null); this.viewer.setDoc(null); }
+    // активный документ не обнуляется до переключения: иначе обновление интерфейса на миг прячет
+    // просмотр, и подгонка по ширине считает ширину окна нулевой (масштаб 10 %)
+    if (this.active === doc && this.docs.length) this.activate(this.docs[Math.min(i, this.docs.length - 1)]);
+    if (!this.docs.length) { this.active = null; this.thumbs.setDoc(null); this.viewer.setDoc(null); this.search.clear(); }
     this.refresh();
   }
 
@@ -157,6 +208,17 @@ class App {
       chip.className = `sig-chip ${sg?.length ? (sg.every(x => x.intact) && !d.history.dirty ? 'ok' : 'bad') : ''}`;
       chip.innerHTML = sg?.length ? icon('lock', 14) + `<span>${sg.every(x => x.intact) ? (d.history.dirty ? 'Подпись слетит при сохранении' : `Подписано (${sg.length})`) : 'Подпись нарушена'}</span>` : '';
       chip.title = sg?.length ? 'Цифровые подписи документа — подробнее' : '';
+    }
+    const dc = $('#doc-chip');
+    if (dc) {
+      const st = d ? tools.docStats(d) : { redact: 0 };
+      const parts = [];
+      if (st.redact) parts.push(icon('redact', 14) + `<span>К сокрытию: ${st.redact}</span>`);
+      if (d?.marks) parts.push(icon('stamp', 14) + '<span>Оформление</span>');
+      dc.innerHTML = parts.join('');
+      dc.className = `doc-chip ${st.redact ? 'warn' : ''}`;
+      dc.title = st.redact ? 'Помеченное будет удалено из файла при сохранении' : d?.marks ? 'Водяной знак и колонтитулы — изменить' : '';
+      dc.onclick = () => { if (d?.marks && !st.redact) tools.marksDialog(this); };
     }
   }
   status(text) { $('#st-msg').textContent = text; clearTimeout(this._st); this._st = setTimeout(() => { $('#st-msg').textContent = ''; }, 4000); }
@@ -216,6 +278,7 @@ class App {
           this.addDoc(doc);
           opened.push(doc);
           if (r.sigflags > 0) this.checkSignatures(doc, p);
+          if (!r.converted) this.loadFields(r.path);
           if (r.converted) toast(`«${name}» открыт как страницы (преобразован в PDF). Сохранение — в новый PDF.`, 'info', 5000);
         } catch (e) {
           toast(`Не удалось открыть «${p.split(/[\\/]/).pop()}»: ${e.message}`, 'error', 7000);
@@ -237,6 +300,7 @@ class App {
         try {
           const { r, pages } = await this.importPages(p);
           all.push(...pages);
+          if (!r.converted) this.loadFields(r.path, false);
           tocAdd.push({ level: 1, title: p.split(/[\\/]/).pop().replace(/\.[^.]+$/, ''), uid: pages[0]?.uid });
           for (const [level, title, idx] of r.toc || []) if (pages[idx]) tocAdd.push({ level: level + 1, title, uid: pages[idx].uid });
         } catch (e) { toast(`«${p.split(/[\\/]/).pop()}»: ${e.message}`, 'error', 7000); }
@@ -341,7 +405,7 @@ class App {
   savePlan(doc, pages = doc.pages) {
     const hasToc = pages.some(p => p.tocPage);
     const body = hasToc ? pages.filter(p => !p.tocPage) : pages;
-    return { pages: doc.spec(body), toc: this.tocSpec(doc, body), toc_page: hasToc };
+    return { pages: doc.spec(body), toc: this.tocSpec(doc, body), toc_page: hasToc, marks: doc.marks || null, title: doc.title };
   }
   async save(doc = this.active) {
     if (!doc) return false;
@@ -357,17 +421,40 @@ class App {
   async writePdf(doc, path) {
     this.editor.finishText();
     if (doc.signatures?.length && !await confirm('Цифровые подписи', 'Документ подписан. При сохранении файл собирается заново, и цифровые подписи перестанут действовать. Сохранить всё равно?', 'Сохранить', 'Отмена')) return false;
+    const rd = this.testHooks?.redact || await tools.confirmRedactSave(doc);
+    if (!rd.ok) return false;
     try {
-      const r = await withBusy('Сохранение', path.split(/[\\/]/).pop(), () => host.core('assemble', { ...this.savePlan(doc), out: path }));
+      const r = await withBusy('Сохранение', path.split(/[\\/]/).pop(), () => host.core('assemble', { ...this.savePlan(doc), out: path, sanitize: rd.sanitize }));
       if (r.remap && Object.keys(r.remap).length) this.remapSources(r.remap);
       doc.path = path;
       doc.title = path.split(/[\\/]/).pop().replace(/\.pdf$/i, '');
       doc.signatures = null;
       doc.history.markClean();
-      toast(`Сохранено: ${r.pages} ${plural(r.pages, 'страница', 'страницы', 'страниц')}, ${fmtSize(r.size)} за ${(r.seconds).toFixed(1).replace('.', ',')} с`, 'ok');
+      this.lastSave = r;
+      if (r.redaction) {
+        const rr = r.redaction;
+        if (rr.ok) toast(`Сохранено. Сокрытие проверено: под ${rr.areas} ${plural(rr.areas, 'областью', 'областями', 'областями')} в файле ничего не осталось (удалено знаков: ${rr.chars}).`, 'ok', 8000);
+        else toast(`Внимание: проверка сокрытия нашла остатки (${rr.leaks.map(l => `стр. ${l.page + 1}: ${l.kind}`).join(', ')}). Не передавайте файл, пока не исправите.`, 'error', 12000);
+        await this.reloadFrom(doc, path);                // показать файл таким, каким он записан
+      } else toast(`Сохранено: ${r.pages} ${plural(r.pages, 'страница', 'страницы', 'страниц')}, ${fmtSize(r.size)} за ${(r.seconds).toFixed(1).replace('.', ',')} с`, 'ok');
       this.refresh();
       return true;
     } catch (e) { toast(`Не удалось сохранить: ${e.message}`, 'error', 8000); return false; }
+  }
+  /** Заменить страницы документа страницами сохранённого файла (после сокрытия: в памяти не остаётся
+   *  ни исходного содержимого, ни истории отмены, из которой его можно вернуть). */
+  async reloadFrom(doc, path) {
+    forget(path);
+    const { r, pages } = await this.importPages(path);
+    doc.pages = pages;
+    doc.toc = (r.toc || []).filter(e => pages[e[2]]).map(([level, title, idx]) => ({ level, title, uid: pages[idx].uid }));
+    doc.marks = null;
+    doc.selection = new Set(pages.length ? [pages[0].uid] : []);
+    const hst = doc.history; hst.undoStack = []; hst.redoStack = []; hst.counter = 0; hst.cleanAt = 0;
+    this.fieldsBySrc.delete(path); this.loadFields(path, false);
+    this.editor.objects.clear(); this.editor.select(null);
+    hst.emit(null);
+    this.thumbs.setDoc(doc); this.viewer.setDoc(doc);
   }
   /** Файл был перезаписан: ссылки на страницы (в документах и истории) — на снимок исходника. */
   remapSources(map) {
@@ -435,7 +522,7 @@ class App {
       filters: [{ name: format === 'docx' ? 'Word' : 'Excel', extensions: [format] }] });
     if (!p) return;
     try {
-      const r = await withBusy('Экспорт', 'Анализ геометрии и сборка файла', () => host.core('export', { pages: d.spec(d.pages.filter(x => !x.tocPage)), out: p, format }));
+      const r = await withBusy('Экспорт', 'Анализ геометрии и сборка файла', () => host.core('export', { pages: d.spec(d.pages.filter(x => !x.tocPage)), out: p, format, marks: d.marks || null }));
       const warns = (r.issues || []).filter(i => i.level !== 'info').length;
       toast(`Экспорт готов${warns ? `, замечаний: ${warns}` : ''}`, warns ? 'warn' : 'ok', 6000, { label: 'Показать', run: () => host.showInFolder(p) });
     } catch (e) { toast(`Экспорт не удался: ${e.message}`, 'error', 8000); }
@@ -488,7 +575,9 @@ class App {
       return out;
     } catch (e) { toast(`Не удалось создать сертификат: ${e.message}`, 'error', 8000); return null; }
   }
-  async signDigital() {
+  /** Щелчок по пустому полю подписи формы: цифровая подпись в этом поле. */
+  signField(page, f) { return this.signDigital({ field: f.name, uid: page.uid }); }
+  async signDigital(opts = {}) {
     const d = this.active; if (!d) return;
     this.editor.finishText();
     const pfx = h('input', { type: 'text', placeholder: 'Файл сертификата .pfx или .p12', value: localStorage.getItem('pfx-path') || '' });
@@ -505,7 +594,8 @@ class App {
     };
     const reason = h('input', { type: 'text', value: localStorage.getItem('sig-reason') || 'Согласовано' });
     const place = h('input', { type: 'text', value: localStorage.getItem('sig-place') || '' , placeholder: 'город (необязательно)' });
-    const vis = h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true }), 'Видимая подпись — рамка с именем и датой на странице');
+    const vis = opts.field ? h('p', { class: 'muted' }, `Подпись встанет в поле формы «${opts.field}».`)
+      : h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: true }), 'Видимая подпись — рамка с именем и датой на странице');
     const mk = h('button', { class: 'link', onclick: async () => { const p = await this.createCertificate(); if (p) { pfx.value = p; info.textContent = 'Введите пароль нового сертификата'; } } }, 'Нет сертификата? Создать свой…');
     const r = await dialog({ title: 'Подписать документ', wide: true, ok: 'Далее', body: h('div', {},
       field('Сертификат', h('div', { class: 'row' }, pfx, pick)), field('Пароль', h('div', { class: 'row' }, pw, h('button', { class: 'btn', onclick: test }, 'Проверить'))), info,
@@ -514,7 +604,7 @@ class App {
       onOk: async () => {
         if (!pfx.value) return toast('Выберите файл сертификата.', 'warn'), false;
         const c = await test(); if (!c) return false;
-        return { pfx: pfx.value, password: pw.value, reason: reason.value.trim(), location: place.value.trim(), visible: vis.querySelector('input').checked };
+        return { pfx: pfx.value, password: pw.value, reason: reason.value.trim(), location: place.value.trim(), visible: !opts.field && vis.querySelector('input').checked };
       } });
     if (!r) return;
     localStorage.setItem('pfx-path', r.pfx); localStorage.setItem('sig-reason', r.reason); localStorage.setItem('sig-place', r.location);
@@ -530,15 +620,16 @@ class App {
         const plan = this.savePlan(d);
         const a = await host.core('assemble', { ...plan, out });
         let page = 0, rect = null;
+        const body = plan.toc_page ? d.pages.filter(p => !p.tocPage) : d.pages;
+        if (opts.field) page = body.findIndex(p => p.uid === opts.uid) + (a.pages - plan.pages.length);
         if (area) {
           const pg = d.pages.find(p => p.uid === area.uid);
-          const body = plan.toc_page ? d.pages.filter(p => !p.tocPage) : d.pages;
           page = body.findIndex(p => p.uid === area.uid) + (a.pages - plan.pages.length);
           const m = rotMatrix(pg), [x0, y0, x1, y1] = area.rect;
           const q = [m.transformPoint(new DOMPoint(x0, y0)), m.transformPoint(new DOMPoint(x1, y1))];
           rect = [Math.min(q[0].x, q[1].x), Math.min(q[0].y, q[1].y), Math.max(q[0].x, q[1].x), Math.max(q[0].y, q[1].y)];
         }
-        return host.core('sign', { path: out, out, pfx: r.pfx, password: r.password, page, rect, reason: r.reason, location: r.location });
+        return host.core('sign', { path: out, out, pfx: r.pfx, password: r.password, page, rect, reason: r.reason, location: r.location, field: opts.field || '' });
       });
       toast(`Документ подписан: ${res.signer}`, 'ok', 6000, { label: 'Показать', run: () => host.showInFolder(out) });
       await this.openPaths([out]);                     // откроется вкладкой, подписи проверятся при открытии
@@ -553,6 +644,9 @@ class App {
       if (this.active && this.editor.onKey(e)) { e.preventDefault(); return; }
       const k = e.key, ctrl = e.ctrlKey || e.metaKey, d = this.active;
       const keys = [
+        [ctrl && !e.shiftKey && (k.toLowerCase() === 'f' || k.toLowerCase() === 'а') && d, () => this.search.open()],
+        [ctrl && !e.shiftKey && (k.toLowerCase() === 'h' || k.toLowerCase() === 'р') && d, () => this.search.open(true)],
+        [k === 'F3' && d, () => this.search.go(e.shiftKey ? -1 : 1)],
         [ctrl && !e.shiftKey && k.toLowerCase() === 'o', () => this.openDialog()],
         [ctrl && !e.shiftKey && k.toLowerCase() === 's', () => this.save()],
         [ctrl && e.shiftKey && k.toLowerCase() === 's', () => this.saveAs()],

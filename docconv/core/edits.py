@@ -16,6 +16,12 @@
   ink           {paths: [[[x,y],…],…], stroke, width, opacity}
   highlight, underline, strike {rects: [[x0,y0,x1,y1],…], color, opacity}     — разметка текста
   note          {rect, text, color}                                            — заметка
+  redact        {rects: [[x0,y0,x1,y1],…], fill}                               — сокрытие (безвозвратно)
+  ocr           {src, index, lang}                                             — невидимый текст распознанного скана
+  formval, field                                                               — формы (см. forms.py)
+
+Порядок: удаление заменяемого → содержимое (текст, картинки, слой OCR) → сокрытие (убирает всё под
+собой, включая только что добавленное) → аннотации и поля вне областей сокрытия.
 
 Раскладка текста (общая с интерфейсом, чтобы редактор и PDF совпадали):
   строки переносятся по словам жадно, ширина — по метрикам того же файла шрифта без кернинга;
@@ -174,12 +180,20 @@ def page_objects(src: str, index: int) -> dict:
         spans = [s for s in spans if s["text"]]
         words = [[*(round(v, 2) for v in vr(w[:4])), w[4].replace("\xa0", " "), f"{w[5]}.{w[6]}"]
                  for w in page.get_text("words")]
+        ocr = False
+        if not words:                                      # скан, уже распознанный, — слова из кэша OCR
+            from .search import ocr_words
+            cached = ocr_words(src, index, cache_only=True)
+            if cached:
+                words, ocr = cached, True
+        from .forms import page_fields
+        fields = page_fields(page)
         images = []
         for im in page.get_image_info(xrefs=True):
             if im.get("xref"):
                 images.append({"xref": im["xref"], "bbox": [round(v, 2) for v in vr(im["bbox"])],
                                "w": im["width"], "h": im["height"]})
-        return {"spans": spans, "words": words, "images": images,
+        return {"spans": spans, "words": words, "images": images, "fields": fields, "ocr": ocr,
                 "width": page.rect.width, "height": page.rect.height}
     finally:
         doc.close()
@@ -239,13 +253,15 @@ def _xref_pixmap(doc: pymupdf.Document, xref: int):
 
 
 def _insert_line(page, pt_fn, x, y, text, path, size, color, opacity, fontname):
+    text = text.replace("\xa0", " ").replace("­", "")
     page.insert_text(pt_fn(x, y), text, fontsize=size, fontname=fontname, fontfile=path, color=color,
                      fill_opacity=opacity, rotate=page.rotation)
 
 
-def apply_edits(page: pymupdf.Page, edits: list[dict]):
+def apply_edits(page: pymupdf.Page, edits: list[dict]) -> dict:
+    """Применить правки к странице собранного документа. Возвращает сведения о сокрытии."""
     if not edits:
-        return
+        return {}
     pt, rect = _derot(page)
     doc = page.parent
     texted = [e for e in edits if e["type"] == "textedit"]
@@ -305,19 +321,36 @@ def apply_edits(page: pymupdf.Page, edits: list[dict]):
                     continue
                 w = text_width(ln, path, size)
                 x = x0 if align == 0 else (x0 + (x1 - x0 - w) / 2 if align == 1 else x1 - w)
-                _insert_line(page, pt, x, y0 + ASC_K * size + i * LINE_K * size, ln, path, size,
-                             _rgb(e.get("color")), float(e.get("opacity", 1)), fname(path))
+                _insert_line(page, pt, x, y0 + ASC_K * size + i * LINE_K * size, ln, use_font(path), size,
+                             _rgb(e.get("color")), float(e.get("opacity", 1)), fname(use_font(path)))
         elif t == "textedit":
             if not e.get("text"):
                 continue
             path, _, _ = font_file(e.get("font") or "Arial", bool(e.get("bold")), bool(e.get("italic")))
-            _insert_line(page, pt, e["origin"][0], e["origin"][1], e["text"], path, float(e["size"]),
-                         _rgb(e.get("color")), 1.0, fname(path))
+            _insert_line(page, pt, e["origin"][0], e["origin"][1], e["text"], use_font(path), float(e["size"]),
+                         _rgb(e.get("color")), 1.0, fname(use_font(path)))
+        elif t == "ocr":
+            from .search import insert_text_layer, ocr_words
+            insert_text_layer(page, ocr_words(e["src"], int(e["index"]), e.get("lang") or "rus+eng") or [])
 
-    # 3) аннотации — редактируемые в Acrobat и других программах
+    # 3) сокрытие: текст, части изображений, графика и аннотации под областью удаляются из файла
+    info = {}
+    areas = [pymupdf.Rect(r) for e in edits if e["type"] == "redact" for r in (e.get("rects") or [e["rect"]])]
+    if areas:
+        info = redact_page(page, [(rect(r), _rgb(e.get("fill"), (0, 0, 0)))
+                                  for e in edits if e["type"] == "redact" for r in (e.get("rects") or [e["rect"]])])
+        info["areas"] = [[round(v, 2) for v in r] for r in areas]
+
+    def hidden(e) -> bool:
+        if not areas:
+            return False
+        b = pymupdf.Rect(_edit_bbox(e))
+        return any((b & a).get_area() > 0 for a in areas)
+
+    # 4) аннотации — редактируемые в Acrobat и других программах
     for e in edits:
         t = e["type"]
-        if t not in ANNOT_TYPES:
+        if t not in ANNOT_TYPES or hidden(e):
             continue
         op = float(e.get("opacity", 1))
         if t in ("highlight", "underline", "strike"):
@@ -346,3 +379,222 @@ def apply_edits(page: pymupdf.Page, edits: list[dict]):
             a.set_colors(stroke=_rgb(e.get("color"), (1, 0.8, 0.1)))
         a.set_info(title=e.get("author") or "DocConv Studio", content=e.get("text", "") if t != "note" else e.get("text", ""))
         a.update(opacity=op if op < 1 else None)
+
+    # 5) формы: значения существующих полей и новые поля
+    if any(e["type"] in ("formval", "field") for e in edits):
+        from .forms import apply_form_edits
+        apply_form_edits(page, [e for e in edits if not (e["type"] == "field" and hidden(e))], rect)
+    return info
+
+
+def _edit_bbox(e: dict) -> list:
+    if e.get("rect"):
+        r = e["rect"]
+        return [min(r[0], r[2]), min(r[1], r[3]), max(r[0], r[2]), max(r[1], r[3])]
+    pts = e.get("points") or [p for path in e.get("paths", []) for p in path] or \
+        [p for r in e.get("rects", []) for p in ((r[0], r[1]), (r[2], r[3]))]
+    if not pts:
+        return [0, 0, 0, 0]
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    return [min(xs), min(ys), max(xs), max(ys)]
+
+
+# ====================================================================== шрифты, вставленные программой
+OWN_FONT = re.compile(r"^(DC|DM|F0$)")
+_subsets: dict[str, str] = {}
+ALIASES = {0xA0, 0xAD}          # неразрывный пробел и мягкий перенос делят глиф с пробелом и дефисом
+
+
+def use_font(path: str) -> str:
+    """Файл шрифта для вставки: урезанная копия, если она подготовлена для текущей сборки."""
+    return _subsets.get(path, path)
+
+
+def prepare_fonts(chars: dict[str, set]) -> None:
+    """Урезанные копии шрифтов (только нужные знаки) — до вставки текста.
+    Встроенная в PyMuPDF урезка после вставки путает одинаковые шрифты страницы (исходный Arial и
+    наш) и теряет знаки; к тому же без псевдонимов U+00A0/U+00AD ToUnicode получается верной."""
+    import hashlib
+    from fontTools import subset as fts
+    from fontTools.ttLib import TTFont
+    from ..paths import user_data
+    _subsets.clear()
+    d = user_data() / "font_subsets"
+    d.mkdir(parents=True, exist_ok=True)
+    for path, cs in chars.items():
+        if not path.lower().endswith((".ttf", ".otf")):
+            continue
+        cps = sorted({ord(c) for c in cs if ord(c) not in ALIASES and ord(c) >= 0x20} | {0x20, 0x2D, 0x3F})
+        key = hashlib.sha1(f"{path}|{os.path.getsize(path)}|{','.join(map(str, cps))}".encode()).hexdigest()[:20]
+        out = d / f"{Path(path).stem[:24]}-{key}{Path(path).suffix}"
+        if not out.exists():
+            try:
+                opts = fts.Options()
+                opts.layout_features = []
+                opts.hinting = False
+                opts.notdef_outline = True
+                opts.name_IDs = ["*"]
+                opts.drop_tables += ["DSIG", "GSUB", "GPOS", "kern", "meta"]
+                font = TTFont(path, lazy=True)              # ленивое чтение: ~0,1 с на шрифт вместо ~1 с
+                s = fts.Subsetter(opts)
+                s.populate(unicodes=cps)
+                s.subset(font)
+                tmp = out.with_suffix(".tmp")
+                font.save(tmp)
+                os.replace(tmp, out)
+            except Exception:                                  # noqa: BLE001 — вставим полный шрифт
+                continue
+        _subsets[path] = str(out)
+    # старые копии — не больше 300 файлов
+    files = sorted(d.glob("*.*"), key=lambda f: f.stat().st_mtime)
+    for f in files[:-300]:
+        try:
+            f.unlink()
+        except OSError:
+            pass
+
+
+def clear_fonts() -> None:
+    _subsets.clear()
+
+
+def collect_chars(pages: list[dict], marks: Optional[dict], title: str) -> dict[str, set]:
+    """Знаки, которые программа вставит при сборке, по файлам шрифтов."""
+    out: dict[str, set] = {}
+
+    def add(path, text):
+        out.setdefault(path, set()).update(text or "")
+    for pg in pages:
+        for e in pg.get("edits") or ():
+            t = e.get("type")
+            if t in ("text", "textedit"):
+                add(font_file(e.get("font") or "Arial", bool(e.get("bold")), bool(e.get("italic")))[0], e.get("text"))
+            elif t == "ocr":
+                from .search import ocr_words
+                ws = ocr_words(e["src"], int(e["index"]), e.get("lang") or "rus+eng", cache_only=True) or []
+                add(font_file("Arial")[0], "".join(w[4] for w in ws))
+    if marks:
+        base = "0123456789.,:-/ " + (title or "")
+        b = marks.get("bates") or {}
+        base += str(b.get("prefix", "")) + str(b.get("suffix", ""))
+        add(font_file(marks.get("font") or "Arial")[0],
+            base + "".join((marks.get(k) or {}).get(s, "") for k in ("header", "footer") for s in ("left", "center", "right")))
+        wm = marks.get("watermark") or {}
+        if wm.get("text"):
+            add(font_file(wm.get("font") or "Arial", bool(wm.get("bold", True)))[0], wm["text"] + base)
+    return out
+
+
+def finalize_fonts(doc: pymupdf.Document) -> dict:
+    """Исправить ToUnicode наших шрифтов, если вставлен полный шрифт (урезка не удалась): MuPDF строит
+    её по cmap шрифта, где пробел и дефис делят глиф с U+00A0 и U+00AD, — при копировании и поиске
+    «123-45» читалось бы как «123\\u00ad45»."""
+    own = set()
+    for page in doc:
+        for f in page.get_fonts():
+            if f[2] == "Type0" and OWN_FONT.match(f[4] or ""):
+                own.add(f[0])
+    if not own:
+        return {"fonts": 0}
+    fixed = 0
+    for x in own:
+        k, v = doc.xref_get_key(x, "ToUnicode")
+        if k != "xref":
+            continue
+        tu = int(v.split()[0])
+        s = doc.xref_stream(tu).decode("latin-1")
+        s2 = re.sub(r"(?im)^(<[0-9a-f]{4}>)\s*<00a0>$", r"\1 <0020>", s)
+        s2 = re.sub(r"(?im)^(<[0-9a-f]{4}>)\s*<00ad>$", r"\1 <002d>", s2)
+        if s2 != s:
+            doc.update_stream(tu, s2.encode("latin-1"))
+            fixed += 1
+    return {"fonts": len(own), "fixed": fixed}
+
+
+# ====================================================================== сокрытие
+def redact_page(page: pymupdf.Page, areas: list) -> dict:
+    """areas: [(Rect в координатах страницы PyMuPDF без поворота, цвет заливки)].
+    Удаляются: знаки текста (в т.ч. невидимый слой OCR), пиксели изображений под областью, векторная
+    графика целиком внутри области, аннотации, поля форм и ссылки, задевающие область."""
+    removed_chars = 0
+    for r, _ in areas:
+        d = page.get_text("rawdict", clip=r)
+        removed_chars += sum(1 for b in d["blocks"] for ln in b.get("lines", []) for s in ln["spans"]
+                             for c in s["chars"] if pymupdf.Rect(c["bbox"]).intersects(r) and c["c"].strip())
+    killed = 0
+    for a in list(page.annots() or []):
+        if any(a.rect.intersects(r) for r, _ in areas):
+            page.delete_annot(a)
+            killed += 1
+    for w in list(page.widgets() or []):
+        if any(w.rect.intersects(r) for r, _ in areas):
+            page.delete_widget(w)
+            killed += 1
+    for ln in page.get_links():
+        if any(pymupdf.Rect(ln["from"]).intersects(r) for r, _ in areas):
+            page.delete_link(ln)
+    for r, fill in areas:
+        page.add_redact_annot(r, fill=fill)
+    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                          graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED,
+                          text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+    return {"chars": removed_chars, "annots": killed}
+
+
+def verify_redactions(path: str, items: list[dict]) -> dict:
+    """Проверка сохранённого файла: под каждой областью сокрытия нет знаков текста, нет аннотаций,
+    пиксели изображений под областью однородны (стёрты), нет векторной графики целиком внутри.
+    items: [{"page": номер, "areas": [[x0,y0,x1,y1] в видимых координатах]}]."""
+    leaks, checked = [], 0
+    with pymupdf.open(path) as doc:
+        for it in items:
+            page = doc[it["page"]]
+            m = page.derotation_matrix if page.rotation else None
+            for vr in it["areas"]:
+                checked += 1
+                r = pymupdf.Rect(vr) * m if m else pymupdf.Rect(vr)
+                r = r.normalize()
+                inner = pymupdf.Rect(r.x0 + 0.75, r.y0 + 0.75, r.x1 - 0.75, r.y1 - 0.75)
+                if inner.is_empty:
+                    continue
+                d = page.get_text("rawdict", clip=inner)
+                chars = [c["c"] for b in d["blocks"] for ln in b.get("lines", []) for s in ln["spans"] for c in s["chars"]
+                         if c["c"].strip() and inner.contains(pymupdf.Rect(c["bbox"]).tl + (pymupdf.Rect(c["bbox"]).br - pymupdf.Rect(c["bbox"]).tl) * 0.5)]
+                if chars:
+                    leaks.append({"page": it["page"], "kind": "text", "detail": f"{len(chars)} знаков"})
+                for a in page.annots() or []:
+                    if a.rect.intersects(inner):
+                        leaks.append({"page": it["page"], "kind": "annot", "detail": a.type[1]})
+                for info in page.get_image_info(xrefs=True):
+                    bb = pymupdf.Rect(info["bbox"])
+                    if not info.get("xref") or not bb.intersects(inner):
+                        continue
+                    if not _image_blank_under(doc, info, inner):
+                        leaks.append({"page": it["page"], "kind": "image", "detail": f"xref {info['xref']}"})
+                for dr in page.get_drawings():
+                    rr = pymupdf.Rect(dr["rect"])
+                    if inner.contains(rr) and not rr.is_empty and dr.get("type") != "f":
+                        leaks.append({"page": it["page"], "kind": "graphics", "detail": "контур"})
+                        break
+    return {"ok": not leaks, "checked": checked, "leaks": leaks}
+
+
+def _image_blank_under(doc: pymupdf.Document, info: dict, area: pymupdf.Rect) -> bool:
+    """Пиксели изображения под областью (в координатах страницы) одного цвета."""
+    try:
+        pix = pymupdf.Pixmap(doc, info["xref"])
+    except Exception:
+        return True
+    if pix.alpha:
+        pix = pymupdf.Pixmap(pix, 0)
+    # страница → пиксели изображения: обратная матрица размещения картинки (единичный квадрат → bbox)
+    t = pymupdf.Matrix(info["transform"])
+    inv = ~t
+    q = (area * inv).normalize()                      # в единичном квадрате изображения (0..1)
+    x0, x1 = max(0, int(q.x0 * pix.width) + 1), min(pix.width, int(q.x1 * pix.width) - 1)
+    y0, y1 = max(0, int(q.y0 * pix.height) + 1), min(pix.height, int(q.y1 * pix.height) - 1)
+    if x1 <= x0 or y1 <= y0:
+        return True
+    import numpy as np
+    a = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)[y0:y1, x0:x1]
+    return bool(a.size == 0 or (a.max(axis=(0, 1)) - a.min(axis=(0, 1))).max() <= 2)
