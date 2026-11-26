@@ -2,7 +2,7 @@
 // миниатюрах, действия со всеми найденными: выделить, скрыть (сокрытие), заменить.
 import { icon } from './icons.js';
 import { MultiEditCmd, editId } from './model.js';
-import { h, plural, toast, withBusy } from './ui.js';
+import { h, ocrLang, plural, toast, withBusy } from './ui.js';
 
 const PRESETS = [['email', 'Электронная почта'], ['phone', 'Телефоны'], ['card', 'Номера карт'], ['inn', 'ИНН'], ['snils', 'СНИЛС'], ['passport', 'Паспорт (серия и номер)']];
 
@@ -103,7 +103,7 @@ export class SearchPanel {
     const t0 = performance.now();
     let r;
     try {
-      const call = () => window.host.core('search', { pages: pages.map(p => p.kind === 'pdf' ? { kind: 'pdf', src: p.src, index: p.index } : { kind: p.kind }), ...this.query(), ocr });
+      const call = () => window.host.core('search', { pages: pages.map(p => p.kind === 'pdf' ? { kind: 'pdf', src: p.src, index: p.index } : { kind: p.kind }), ...this.query(), ocr, lang: ocrLang() });
       r = ocr === 'run' ? await withBusy('Распознавание текста', 'Сканы без текстового слоя', call, { cancel: true }) : await call();
     } catch (e) {
       if (seq !== this._seq) return;

@@ -1,6 +1,6 @@
 // Общие элементы интерфейса: уведомления, окна-диалоги, индикатор хода операции.
 import { icon } from './icons.js';
-import { pluralForm } from './i18n.js';
+import { lang, pluralForm } from './i18n.js';
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 export function h(tag, attrs = {}, ...children) {
@@ -95,6 +95,14 @@ export function fmtSize(b) {
   if (b < 1024) return `${b} Б`;
   if (b < 2 ** 20) return `${(b / 1024).toFixed(0)} КБ`;
   return `${(b / 2 ** 20).toFixed(1).replace('.', ',')} МБ`;
+}
+
+// языки распознавания сканов (модели Tesseract): выбор в «Параметрах», по умолчанию — по языку интерфейса
+export const OCR_LANGS = [['rus', 'Русский'], ['eng', 'English'], ['por', 'Português'], ['spa', 'Español'], ['ita', 'Italiano'], ['deu', 'Deutsch'], ['fra', 'Français']];
+export function ocrLang() {
+  let v = '';
+  try { v = localStorage.getItem('ocr-lang') || ''; } catch { /* нет хранилища */ }
+  return v || { en: 'eng', pt: 'por+eng', es: 'spa+eng', it: 'ita+eng' }[lang] || 'rus+eng';
 }
 
 export function plural(n, one, few, many) {

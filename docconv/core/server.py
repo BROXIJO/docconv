@@ -119,6 +119,7 @@ def _methods():
         "font_metrics": edits.font_metrics,
         "glyph_advances": edits.glyph_advances,
         "set_lang": i18n.set_lang,
+        "ocr_langs": search.ocr_langs,
         "sign": sign.sign_pdf,
         "cert_info": sign.cert_info,
         "verify_signatures": sign.verify,

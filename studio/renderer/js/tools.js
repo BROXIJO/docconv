@@ -4,7 +4,7 @@ import { FIELD_TYPES } from './edits.js';
 import { icon } from './icons.js';
 import { MarksCmd, MultiEditCmd, editId } from './model.js';
 import { renderPage } from './pdf.js';
-import { dialog, field, fmtSize, h, plural, toast, withBusy } from './ui.js';
+import { dialog, field, fmtSize, h, ocrLang, plural, toast, withBusy } from './ui.js';
 
 const host = window.host;
 const cancelled = e => /отменен/i.test(e?.message || '');
@@ -18,13 +18,13 @@ export async function recognize(app, uids = null) {
   let r;
   try {
     r = await withBusy('Распознавание текста (OCR)', `${pages.length} ${plural(pages.length, 'страница', 'страницы', 'страниц')}`,
-      () => host.core('ocr_pages', { pages: pages.map(p => ({ kind: 'pdf', src: p.src, index: p.index })), lang: 'rus+eng' }), { cancel: true });
+      () => host.core('ocr_pages', { pages: pages.map(p => ({ kind: 'pdf', src: p.src, index: p.index })), lang: ocrLang() }), { cancel: true });
   } catch (e) { toast(cancelled(e) ? 'Распознавание отменено.' : `Не удалось распознать: ${e.message}`, cancelled(e) ? 'info' : 'error', 6000); return false; }
   if (!r.pages.length) { toast('Сканов без текста не найдено — у страниц уже есть текстовый слой.', 'info', 5000); return false; }
   const next = new Map();
   for (const i of r.pages) {
     const p = pages[i];
-    next.set(p.uid, [...(p.edits || []), { id: editId(), type: 'ocr', src: p.src, index: p.index, lang: 'rus+eng' }]);
+    next.set(p.uid, [...(p.edits || []), { id: editId(), type: 'ocr', src: p.src, index: p.index, lang: ocrLang() }]);
     app.editor.objects.delete(app.editor.objKey(p));             // слова для разметки — теперь из OCR
   }
   d.run(new MultiEditCmd(d, next, `Распознан текст: ${r.pages.length} стр.`));
@@ -338,7 +338,7 @@ export async function batchDialog(app) {
       const on = k => acts.querySelector(`[data-op="${k}"]`).checked;
       const actions = [];
       if (on('rotate')) actions.push({ op: 'rotate', angle: +rotA.value, which: rotW.value });
-      if (on('ocr')) actions.push({ op: 'ocr', lang: 'rus+eng' });
+      if (on('ocr')) actions.push({ op: 'ocr', lang: ocrLang() });
       if (on('redact')) {
         const presets = pres.map(l => l.querySelector('input')).filter(i => i.checked).map(i => i.dataset.p);
         if (!presets.length && !phrase.value.trim()) return toast('Отметьте, какие данные скрыть.', 'warn'), false;

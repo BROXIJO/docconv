@@ -43,6 +43,18 @@ def _ocr_file(src: str, index: int, lang: str) -> Path:
     return _ocr_dir() / f"{file_key(src)}-{index}-{lang.replace('+', '_')}.json"
 
 
+def ocr_langs() -> dict:
+    """Установленные модели распознавания: {"langs": ["deu", "eng", …]}."""
+    return {"langs": sorted(p.stem for p in Path(tessdata()).glob("*.traineddata") if p.stem != "osd")}
+
+
+def _lang(lang: str) -> str:
+    """Оставить только установленные модели (неизвестный язык не должен ронять распознавание)."""
+    have = set(ocr_langs()["langs"])
+    ok = [x for x in (lang or "").split("+") if x in have]
+    return "+".join(dict.fromkeys(ok)) or ("rus+eng" if {"rus", "eng"} <= have else "eng")
+
+
 def tessdata() -> str:
     from ..ocr import tessdata_dir
     return str(tessdata_dir())
@@ -72,6 +84,7 @@ def needs_ocr(page: pymupdf.Page) -> bool:
 def ocr_words(src: str, index: int, lang: str = "rus+eng", page: Optional[pymupdf.Page] = None,
               cache_only: bool = False) -> Optional[list]:
     """Слова скана: [[x0, y0, x1, y1, текст, "блок.строка"], …] в видимых координатах (с кэшем)."""
+    lang = _lang(lang)
     f = _ocr_file(src, index, lang)
     if f.exists():
         try:
@@ -159,7 +172,7 @@ def _from_words(words: list) -> PageText:
 
 def page_text(doc: pymupdf.Document, src: str, index: int, ocr: str = "cache", lang: str = "rus+eng") -> PageText:
     """ocr: "no" — только текстовый слой; "cache" — плюс уже распознанное; "run" — распознать при нужде."""
-    key = (src, index, file_key(src), ocr != "no")
+    key = (src, index, file_key(src), ocr != "no", lang)
     pt = _text_cache.get(key)
     if pt is not None:
         _text_cache.move_to_end(key)

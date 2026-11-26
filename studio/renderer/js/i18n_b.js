@@ -1,5 +1,6 @@
 // Переводы интерфейса, часть 2: строка «русский|English|Português|Español|Italiano».
 export default `
+Языки сканов: чем меньше отмечено, тем быстрее и точнее.|Scan languages: the fewer you check, the faster and more accurate.|Idiomas das digitalizações: quanto menos marcar, mais rápido e preciso.|Idiomas de los escaneos: cuantos menos marque, más rápido y preciso.|Lingue delle scansioni: meno ne selezioni, più veloce e preciso.
 Язык интерфейса|Interface language|Idioma da interface|Idioma de la interfaz|Lingua dell'interfaccia
 мм|mm|mm|mm|mm
 м|m|m|m|m

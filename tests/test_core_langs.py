@@ -19,7 +19,7 @@ import pymupdf
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from docconv.core import compare, extra, i18n, pages  # noqa: E402
+from docconv.core import compare, extra, i18n, pages, search  # noqa: E402
 from docconv.core.batch import export_file, office_check  # noqa: E402
 
 OUT = ROOT / "out" / "core" / "langs"
@@ -106,9 +106,40 @@ def format_checks():
     check("Excel: 7 листов — бумага и ориентация по формату листа", oc.get("ok") and got == want and land[1] and not land[0], f"{got}; альбомные: {land}")
 
 
+# сканы на разных языках: слова с диакритикой должны распознаваться своей моделью
+SCANS = [("por", "A coração da questão está na produção de informação."),
+         ("spa", "El niño pequeño comió piña en España por la mañana."),
+         ("ita", "Perché la città è più bella così, però è già tardi."),
+         ("deu", "Die Größe der Straße ist für Bäume und Brücken wichtig."),
+         ("fra", "Le garçon français a reçu une lettre très élégante à Noël.")]
+
+
+def ocr_checks():
+    have = set(search.ocr_langs()["langs"])
+    check("OCR: установлены модели por, spa, ita, deu, fra", {"por", "spa", "ita", "deu", "fra"} <= have, sorted(have))
+    for lang, text in SCANS:
+        src = OUT / f"scan_{lang}.pdf"
+        d = pymupdf.open()
+        p = d.new_page()
+        p.insert_textbox(pymupdf.Rect(60, 80, 540, 400), text + "\n" + text, fontsize=16, fontname="A", fontfile=ARIAL)
+        pix = p.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY)
+        scan = pymupdf.open()
+        sp = scan.new_page(width=p.rect.width, height=p.rect.height)
+        sp.insert_image(sp.rect, pixmap=pix)                     # страница-картинка без текстового слоя
+        scan.save(src)
+        scan.close()
+        d.close()
+        words = search.ocr_words(str(src), 0, lang + "+eng") or []
+        got = " ".join(w[4] for w in words)
+        want = [w.strip(".,") for w in text.split() if any(ord(c) > 127 for c in w)]
+        hit = [w for w in want if w in got]
+        check(f"OCR {lang}: слова с диакритикой распознаны", len(hit) >= len(want) - 1, f"{len(hit)}/{len(want)}: {got[:90]}")
+
+
 def main():
     lang_checks()
     format_checks()
+    ocr_checks()
     ok = sum(1 for r in results if r[1])
     print(f"\nИтого: {ok}/{len(results)}")
     return 0 if ok == len(results) else 1

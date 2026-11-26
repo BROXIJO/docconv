@@ -5,7 +5,7 @@ import { TOOLS, author, paintEdits } from './edits.js';
 import { icon } from './icons.js';
 import { LayersCmd, pageRef, replaceAllCmd } from './model.js';
 import { renderPage } from './pdf.js';
-import { $, dialog, field, h, plural, toast, withBusy } from './ui.js';
+import { $, OCR_LANGS, dialog, field, h, ocrLang, plural, toast, withBusy } from './ui.js';
 import { LANGS, lang, setLang, tr } from './i18n.js';
 
 const host = window.host;
@@ -420,6 +420,8 @@ export async function settingsDialog(app) {
   const grid = h('select', {}, ...[['0', 'нет'], ['5', '5 мм'], ['10', '10 мм']].map(([v, t]) => h('option', { value: v, selected: ls.get('grid', '0') === v || null }, t)));
   const auto = h('select', {}, ...[['30', 'каждые 30 с'], ['60', 'каждую минуту'], ['300', 'каждые 5 минут'], ['0', 'выключено']].map(([v, t]) => h('option', { value: v, selected: ls.get('autosave', '60') === v || null }, t)));
   const snd = h('input', { type: 'checkbox', checked: ls.get('sounds') === '1' || null });
+  const ocrNow = new Set(ocrLang().split('+'));
+  const ocr = OCR_LANGS.map(([v, t]) => h('label', { class: 'check', translate: 'no' }, h('input', { type: 'checkbox', checked: ocrNow.has(v) || null, 'data-l': v }), t));
   const lng = h('select', { translate: 'no' }, ...LANGS.map(([v, t]) => h('option', { value: v, selected: v === lang || null }, t)));
   const voices = speechSynthesis.getVoices().filter(v => /^(ru|en|pt|es|it)/i.test(v.lang));
   const voice = h('select', {}, ...voices.map(v => h('option', { value: v.name, selected: (speech.voice()?.name === v.name) || null }, `${v.name} (${v.lang})`)));
@@ -430,6 +432,7 @@ export async function settingsDialog(app) {
     h('h3', {}, 'Общие'), h('div', { class: 'row' }, field('Язык интерфейса', lng), field('Ваше имя (автор комментариев и штампов)', name)),
     h('div', { class: 'row' }, field('Автосохранение', auto), h('label', { class: 'check' }, snd, 'Звуки действий')),
     h('h3', {}, 'Правка'), h('label', { class: 'check' }, snap, 'Привязка к краям и центрам объектов и листа (Alt — временно отключить)'), field('Сетка привязки', grid),
+    h('h3', {}, 'Распознавание текста (OCR)'), h('p', { class: 'hint' }, 'Языки сканов: чем меньше отмечено, тем быстрее и точнее.'), h('div', { class: 'ocr-langs' }, ...ocr),
     h('h3', {}, 'Чтение вслух'), h('div', { class: 'row' }, field('Голос', voice), field('Скорость', rate)),
     h('h3', {}, 'Панель инструментов'), h('div', { class: 'tb-groups' }, ...tb)),
     onOk: () => true });
@@ -439,6 +442,8 @@ export async function settingsDialog(app) {
   if (ls.get('autosave', '60') !== auto.value) { ls.set('autosave', auto.value); clearInterval(app.autosave.timer); app.autosave = new AutoSave(app); }
   if (voice.value) ls.set('voice', voice.value); ls.set('tts-rate', rate.value);
   ls.set('toolbar-hidden', JSON.stringify(tb.map(l => l.querySelector('input')).filter(i => !i.checked).map(i => +i.dataset.g)));
+  const ocrSel = ocr.map(l => l.querySelector('input')).filter(i => i.checked).map(i => i.dataset.l);
+  if (ocrSel.length) ls.set('ocr-lang', ocrSel.join('+'));
   if (lng.value !== lang) setLang(lng.value);
   applyToolbar();
   app.viewer.refreshOverlays();
