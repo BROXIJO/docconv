@@ -5,6 +5,7 @@
 import A from './i18n_a.js';
 import B, { WORDS } from './i18n_b.js';
 import C from './i18n_c.js';
+import D, { TEMPL as D2 } from './i18n_d.js';
 
 export const LANGS = [['ru', 'Русский'], ['en', 'English'], ['pt', 'Português'], ['es', 'Español'], ['it', 'Italiano']];
 const COL = { en: 1, pt: 2, es: 3, it: 4 };
@@ -23,14 +24,16 @@ export let lang = initial();
 // ------------------------------------------------------------------ словари
 const dict = new Map(), words = new Map(), templ = [];
 const esc = s => s.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
-for (const src of [A, B, C]) {
+for (const src of [A, B, C, D, D2]) {
   for (const line of src.split('\n')) {
     const cols = line.split('|');
     if (cols.length !== 5) continue;
     const ru = cols[0];
     if (ru.includes('{}')) {
       const re = new RegExp('^' + ru.split('{}').map(esc).join('([\\s\\S]*?)') + '$');
-      templ.push({ re, cols, fixed: ru.replace(/\{\}/g, '').length });
+      // «свободные» подстановки — имена и сообщения: после кавычек, двоеточия, тире, скобки или в начале
+      const free = ru.split('{}').slice(0, -1).map(before => before === '' || /([«“"(]|:\s|—\s|·\s)$/.test(before));
+      templ.push({ re, cols, free, fixed: ru.replace(/\{\}/g, '').length });
     } else dict.set(ru, cols);
   }
 }
@@ -83,14 +86,21 @@ function word(s, n) {
 }
 
 function pattern(s, depth) {
-  for (const { re, cols } of templ) {
+  for (const { re, cols, free } of templ) {
     const m = re.exec(s);
     if (!m) continue;
-    return cols[COL[lang]].replace(/\{(\d)\}/g, (_, i) => {
-      const g = m[+i] ?? '', prev = m[+i - 1];
-      if (words.has(g) && /^\d+$/.test(prev ?? '')) return word(g, +prev);   // число и слово к нему
-      return CYR.test(g) ? translate(g, depth + 1) : g;
+    // подстановка — число, имя, сообщение или переводимое слово; если «закрытая» подстановка (не после «, :,
+    // — или скобки) осталась русской, шаблон не подходит: «Убрать из списка» — это не «{} из {}»
+    let bad = false;
+    const parts = m.slice(1).map((g = '', i) => {
+      if (words.has(g) && /^\d+$/.test(m[i] ?? '')) return word(g, +m[i]);   // число и слово к нему
+      if (!CYR.test(g)) return g;
+      const t = translate(g, depth + 1);
+      if (CYR.test(t) && !free[i]) bad = true;
+      return t;
     });
+    if (bad) continue;
+    return cols[COL[lang]].replace(/\{(\d)\}/g, (_, i) => parts[+i - 1] ?? '');
   }
   return null;
 }

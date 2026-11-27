@@ -51,7 +51,7 @@ def _methods():
         from pathlib import Path
         with tempfile.TemporaryDirectory(prefix="docconv_export_", ignore_cleanup_errors=True) as tmp:
             src = str(Path(tmp) / "doc.pdf")
-            pages.assemble(pages_, src, marks=marks)
+            pages.assemble(pages_, src, marks=marks, output=True)
             return export_file(src, out, format, stamp_mode)
 
     def optimize_doc(pages_, out, dpi=150, quality=75, linearize=False, toc=None, toc_page=False, marks=None, progress=None):
@@ -79,7 +79,7 @@ def _methods():
             b = str(tmp / f"b-{stamp}.pdf"); pages.assemble(b_pages, b)
         return compare.compare(a, b, text, visual, progress)
 
-    from . import batch, compare, edits, extra, forms, i18n, search, sign, speech
+    from . import batch, cad, compare, edits, extra, forms, i18n, search, sign, speech
 
     return {
         "dictation_status": speech.dictation_status,
@@ -88,6 +88,8 @@ def _methods():
         "dictation_stop": speech.dictation_stop,
         "layers": extra.layers,
         "image_data": extra.image_data,
+        "raster_file": extra.raster_file,
+        "cad_status": cad.status,
         "detect_scale": extra.detect_scale,
         "measure_label": extra.measure_label,
         "stamp_preview": extra.stamp_preview,
@@ -107,6 +109,7 @@ def _methods():
         "verify_redactions": edits.verify_redactions,
         "preview_marks": pages.preview_marks,
         "export_images": pages.export_images,
+        "print_pages": pages.print_pages,
         "office_check": batch.office_check,
         "compare": compare_docs,
         "compare_report": compare.compare_report,

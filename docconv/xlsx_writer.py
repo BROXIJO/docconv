@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import bisect
 import io
 import math
 from bisect import bisect_left
@@ -20,8 +21,7 @@ import pymupdf
 from openpyxl import Workbook
 from openpyxl.comments import Comment
 from openpyxl.drawing.image import Image as XLImage
-from openpyxl.drawing.spreadsheet_drawing import AbsoluteAnchor
-from openpyxl.drawing.xdr import XDRPoint2D, XDRPositiveSize2D
+from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -47,6 +47,15 @@ def px_bounds(bounds: list[float]) -> list[int]:
     # край листа округляем вниз, иначе последний столбец/строка не влезает и уходит на новую страницу
     px[-1] = int(math.floor(bounds[-1] * PX_PER_MM)) - 1
     return px
+
+
+def _split(bounds: list[float], limit: float) -> list[float]:
+    """Делит промежутки длиннее limit (мм) на равные части не длиннее limit."""
+    out = bounds[:1]
+    for a, b in zip(bounds, bounds[1:]):
+        n = math.ceil((b - a) / limit) if b - a > limit else 1
+        out += [round(a + (b - a) * k / n, 3) for k in range(1, n)] + [b]
+    return out
 
 
 def _cluster(strong: list[float], weak: list[float], tol: float) -> list[float]:
@@ -140,11 +149,23 @@ def render_paths_png(paths: list[VectorPath], W: float, H: float, dpi: int = 200
     return pix.tobytes("png"), (clip.x0 / k, clip.y0 / k, clip.x1 / k, clip.y1 / k)
 
 
-def _add_image(ws, png: bytes, box):
+def _add_image(ws, png: bytes, box, grid):
+    """Картинка, привязанная к ячейкам («перемещать и изменять размер вместе с ячейками»): при печати
+    с вписыванием в страницу Excel масштабирует её вместе с листом (абсолютная привязка съезжает)."""
     img = XLImage(io.BytesIO(png))
+    PXx, PXy = grid
     x0, y0, x1, y1 = box
-    img.anchor = AbsoluteAnchor(pos=XDRPoint2D(int(x0 * EMU), int(y0 * EMU)),
-                                ext=XDRPositiveSize2D(int((x1 - x0) * EMU), int((y1 - y0) * EMU)))
+
+    def mark(px_b, v):
+        p = min(max(v * PX_PER_MM, 0), px_b[-1])
+        i = max(0, min(len(px_b) - 2, bisect.bisect_right(px_b, p) - 1))
+        return i, int(round((p - px_b[i]) * 9525))          # 9525 EMU в пикселе (96 dpi)
+    c0, cx0 = mark(PXx, x0)
+    r0, ry0 = mark(PXy, y0)
+    c1, cx1 = mark(PXx, x1)
+    r1, ry1 = mark(PXy, y1)
+    img.anchor = TwoCellAnchor(editAs="twoCell", _from=AnchorMarker(col=c0, colOff=cx0, row=r0, rowOff=ry0),
+                               to=AnchorMarker(col=c1, colOff=cx1, row=r1, rowOff=ry1))
     ws.add_image(img)
 
 
@@ -166,6 +187,10 @@ def write_page(ws, lay: PageLayout, fonts, doc, overrides: dict):
             wy += [bb[1], bb[3]]
     X = _cluster(sx, wx, 0.8)
     Y = _cluster(sy, wy, 0.6)
+    # Excel не даёт строке быть выше 409 пт (≈144 мм), а столбцу шире 255 знаков: высокая пустая
+    # полоса (под графиком, картинкой) иначе сжимается, и всё ниже неё съезжает вверх относительно картинок
+    Y = _split(Y, 120.0)
+    X = _split(X, 450.0)
     PXx, PXy = px_bounds(X), px_bounds(Y)
     for i in range(len(X) - 1):
         ws.column_dimensions[get_column_letter(i + 1)].width = (PXx[i + 1] - PXx[i]) / DIGIT_PX
@@ -256,7 +281,7 @@ def write_page(ws, lay: PageLayout, fonts, doc, overrides: dict):
     # ---------------- графика и изображения
     r = render_paths_png(lay.body_paths, W, H)
     if r:
-        _add_image(ws, r[0], r[1])
+        _add_image(ws, r[0], r[1], (PXx, PXy))
     for im in lay.images:
         if im.kind == "scan_background":
             continue
@@ -266,7 +291,7 @@ def write_page(ws, lay: PageLayout, fonts, doc, overrides: dict):
             import sys
             print(f"изображение xref {im.item.xref} пропущено: {e}", file=sys.stderr)
             continue
-        _add_image(ws, data, im.item.bbox)
+        _add_image(ws, data, im.item.bbox, (PXx, PXy))
     # ---------------- печать
     ws.page_setup.orientation = "landscape" if W > H else "portrait"
     # коды размеров бумаги Excel (ECMA-376): A4, A3, A5, A2, B4, B5, Letter, Legal, Tabloid, Executive
@@ -275,11 +300,11 @@ def write_page(ws, lay: PageLayout, fonts, doc, overrides: dict):
     key = (round(min(W, H)), round(max(W, H)))
     if key in sizes:
         ws.page_setup.paperSize = sizes[key]
-    else:
-        # формата нет в Excel (A1, A0, нестандартный лист) — печать с вписыванием на одну страницу
-        ws.sheet_properties.pageSetUpPr.fitToPage = True
-        ws.page_setup.fitToWidth = 1
-        ws.page_setup.fitToHeight = 1
+    # лист всегда печатается на одну страницу: ширины столбцов Excel округляет, и без вписывания
+    # правый край листа уходит на вторую страницу; для A1, A0 и нестандартных форматов — по размеру бумаги
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 1
     ws.page_margins.left = ws.page_margins.right = ws.page_margins.top = ws.page_margins.bottom = 0
     ws.page_margins.header = ws.page_margins.footer = 0
     ws.page_setup.scale = 100

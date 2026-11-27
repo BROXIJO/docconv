@@ -66,6 +66,8 @@ const LABELS = { text: 'Текст', textedit: 'Правка текста', imag
   redact: 'Сокрытие', field: 'Поле формы', formval: 'Значение поля', ocr: 'Текстовый слой OCR', stamp: 'Штамп', callout: 'Выноска', measure: 'Измерение' };
 export const FIELD_TYPES = [['text', 'Текст'], ['date', 'Дата'], ['check', 'Флажок'], ['combo', 'Список'], ['signature', 'Подпись']];
 const FIELD_SIZE = { text: [170, 18], date: [90, 18], check: [12, 12], combo: [150, 18], signature: [170, 50] };
+// объекты, которые можно скрыть при печати и экспорте (видны только на экране и в PDF)
+export const NOPRINT = new Set(['text', 'image', 'whiteout', 'rect', 'ellipse', 'line', 'arrow', 'ink', 'highlight', 'underline', 'strike', 'note', 'stamp', 'callout', 'measure']);
 const ANNOTS = new Set(['note', 'stamp', 'callout', 'measure', 'rect', 'ellipse', 'line', 'arrow', 'ink', 'highlight', 'underline', 'strike']);
 const NEEDS_OBJECTS =['edittext', 'select', 'highlight', 'underline', 'strike', 'redact'];
 const DEFAULTS = {
@@ -278,7 +280,7 @@ function arrowHead(e) {
   return `${p(0.5)} ${bx},${by} ${p(-0.5)}`;
 }
 export function svgEdit(e, opts = {}) {
-  const g = s('g', { 'data-id': e.id, class: `ed ed-${e.type}`, opacity: e.opacity != null && e.opacity < 1 && e.type !== 'highlight' ? e.opacity : null });
+  const g = s('g', { 'data-id': e.id, class: `ed ed-${e.type}${e.noprint && NOPRINT.has(e.type) ? ' noprint' : ''}`, opacity: e.opacity != null && e.opacity < 1 && e.type !== 'highlight' ? e.opacity : null });
   const r = e.rect ? norm(e.rect) : null;
   switch (e.type) {
     case 'text':
@@ -446,6 +448,13 @@ export function paintEdits(ctx, page, scale, onImage) {
 
 // ====================================================================== образцы и файлы изображений
 async function loadImageFile(path) {
+  // метафайлы WMF/EMF и TIFF Chromium не открывает — их рисует ядро (средствами Windows / Pillow)
+  if (/\.(wmf|emf|tiff?)$/i.test(path)) {
+    const { data } = await window.host.core('raster_file', { path });
+    const bin = atob(data.slice(data.indexOf(',') + 1)), buf = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+    return createImageBitmap(new Blob([buf], { type: 'image/png' }));
+  }
   const blob = await (await fetch(window.host.docUrl(path))).blob();
   return createImageBitmap(blob);
 }
@@ -485,6 +494,7 @@ export class Editor {
     this.app = app;
     this.tool = 'select';
     this.sel = null;                 // {uid, id} — выделенная правка
+    this.multi = new Set();          // несколько выделенных правок того же листа (id), если их больше одной
     this.hoverObj = null;
     this.objects = new Map();        // src|index → данные page_objects
     this.fieldsRev = 0;              // меняется, когда загружены поля формы файлов
@@ -607,7 +617,10 @@ export class Editor {
     // объекты документа (картинки, строки) — под правками: щелчок по вашему объекту выделяет его, а не
     // картинку документа под ним (раньше подсвечивалось одно, а выбиралось другое)
     if (objs) svg.insertBefore(this.objectLayer(page, objs, edits), layer);
-    if (this.sel?.uid === page.uid) { const e = edits.find(x => x.id === this.sel.id); if (e) svg.append(this.selectionUi(e, k)); }
+    if (this.sel?.uid === page.uid) {
+      if (this.multi.size > 1) { for (const e of edits) if (this.multi.has(e.id)) svg.append(this.selectionUi(e, k, false)); }
+      else { const e = edits.find(x => x.id === this.sel.id); if (e) svg.append(this.selectionUi(e, k)); }
+    }
     svg.append(s('g', { class: 'draft' }));
     this.marksLayer(n, page, o);
   }
@@ -702,7 +715,7 @@ export class Editor {
     }
     return g;
   }
-  selectionUi(e, k) {
+  selectionUi(e, k, withHandles = true) {
     const g = s('g', { class: 'selui' });
     const b = bbox(e), hs = 9 / k, sw = 1.5 / k;
     g.append(s('rect', { x: b[0] - 2 / k, y: b[1] - 2 / k, width: b[2] - b[0] + 4 / k, height: b[3] - b[1] + 4 / k, class: 'sel-box', 'stroke-width': sw, 'stroke-dasharray': `${4 / k} ${3 / k}` }));
@@ -714,7 +727,7 @@ export class Editor {
       : e.type === 'field' && e.ftype === 'check' ? [['se', b[2], b[3]]]
       : e.type === 'text' ? [['w', b[0], (b[1] + b[3]) / 2], ['e', b[2], (b[1] + b[3]) / 2]]
       : [['nw', b[0], b[1]], ['n', (b[0] + b[2]) / 2, b[1]], ['ne', b[2], b[1]], ['e', b[2], (b[1] + b[3]) / 2], ['se', b[2], b[3]], ['s', (b[0] + b[2]) / 2, b[3]], ['sw', b[0], b[3]], ['w', b[0], (b[1] + b[3]) / 2]];
-    for (const [name, x, y] of handles) g.append(s('rect', { class: `handle h-${name}`, 'data-handle': name, x: x - hs / 2, y: y - hs / 2, width: hs, height: hs, rx: 2 / k, 'stroke-width': sw }));
+    if (withHandles) for (const [name, x, y] of handles) g.append(s('rect', { class: `handle h-${name}`, 'data-handle': name, x: x - hs / 2, y: y - hs / 2, width: hs, height: hs, rx: 2 / k, 'stroke-width': sw }));
     return g;
   }
 
@@ -776,9 +789,122 @@ export class Editor {
   select(sel) {
     if (this.pending && sel?.id !== this.pending.e.id) { const u = this.pending.uid; this.pending = null; const n = this.nodeOf(u); if (n) n._ovKey = null; }
     this.sel = sel;
+    this.multi = new Set();
     this.syncProps();
     this.app.viewer.refreshOverlays();
     this.app.refresh?.();
+  }
+
+  // ------------------------------------------------------------ несколько объектов
+  /** Выделенные правки (одна или несколько, все — на листе this.sel.uid). */
+  selEdits() {
+    if (!this.sel) return [];
+    if (this.multi.size < 2) { const e = this.editOf(); return e ? [e] : []; }
+    return (this.pageOf(this.sel.uid)?.edits || []).filter(e => this.multi.has(e.id));
+  }
+  selectMany(uid, ids) {
+    ids = [...ids];
+    if (!ids.length) return this.select(null);
+    this.select({ uid, id: ids[0] });
+    if (ids.length > 1) {
+      this.multi = new Set(ids);
+      this.app.viewer.refreshOverlays();
+      this.app.status(`Выделено объектов: ${ids.length}. Shift+щелчок — добавить или убрать объект.`);
+    }
+  }
+  toggleInSelection(uid, id) {
+    if (!this.sel || this.sel.uid !== uid || this.pending) return this.selectMany(uid, [id]);
+    const ids = new Set(this.multi.size > 1 ? this.multi : [this.sel.id]);
+    if (ids.has(id)) ids.delete(id); else ids.add(id);
+    this.selectMany(uid, ids);
+  }
+  selectAllOnPage(uid) {
+    const p = this.pageOf(uid);
+    const ids = (p?.edits || []).filter(e => e.type !== 'ocr' && (e.type !== 'imgedit' || e.rect)).map(e => e.id);
+    if (ids.length) this.selectMany(uid, ids);
+    return ids.length;
+  }
+  /** Изменить выделенные правки одним шагом истории; fn → новая правка или null (удалить). */
+  updateMany(fn, label) {
+    const list = this.selEdits(); if (!list.length) return;
+    const p = this.pageOf(this.sel.uid), ids = new Set(list.map(e => e.id));
+    const next = [];
+    for (const e of p.edits) { if (!ids.has(e.id)) { next.push(e); continue; } const r = fn(e); if (r) next.push(r); }
+    const keep = this.multi;
+    this.commit(p.uid, next, label);
+    this.multi = new Set([...keep].filter(id => next.some(e => e.id === id)));
+    this.app.viewer.refreshOverlays();
+  }
+  /** «Не печатать и не экспортировать» для выделенных объектов (одним шагом истории). */
+  setNoprint(on) {
+    const list = this.selEdits().filter(e => NOPRINT.has(e.type));
+    if (!list.length) return;
+    this.updateMany(e => {
+      if (!NOPRINT.has(e.type)) return e;
+      const c = { ...e };
+      if (on) c.noprint = true; else delete c.noprint;
+      return c;
+    }, on ? 'Скрыто при печати и экспорте' : 'Показано при печати и экспорте');
+    this.syncProps();
+    this.app.status(on ? 'Объект виден только на экране: при печати и экспорте его не будет' : 'Объект снова печатается и экспортируется');
+  }
+  /** Копирование выделенного. Картинка документа (подпись, печать из PDF) копируется как своя картинка
+   *  с прозрачностью, правка строки документа — как текстовый блок: их можно вставить на другой лист. */
+  async copySelection(cut = false) {
+    const uid = this.sel?.uid, page = this.pageOf(uid);
+    const src = this.selEdits().filter(e => !(cut && e.type === 'textedit'));
+    if (!src.length || !page) return false;
+    const list = [];
+    for (const e of src) {
+      if (e.type === 'imgedit') {
+        const r = e.rect || e.from;
+        if (!r) continue;
+        try {
+          const im = await window.host.core('image_data', { src: page.src, index: page.index, xref: e.xref });
+          list.push({ id: editId(), type: 'image', rect: norm(r), data: im.data, opacity: 1 });
+        } catch { /* картинка не читается — пропускаем */ }
+      } else if (e.type === 'textedit') {
+        if (!e.text) continue;
+        const w = textWidth(e.text, e);
+        list.push({ id: editId(), type: 'text', text: e.text, font: e.font, size: e.size, color: e.color, bold: e.bold, italic: e.italic,
+          rect: [e.origin[0], e.origin[1] - ASC_K * e.size, e.origin[0] + w + 2, e.origin[1] - ASC_K * e.size + LINE_K * e.size] });
+      } else list.push({ ...e });
+    }
+    if (!list.length) return false;
+    this.clip = list.length > 1 ? list : list[0];
+    this.clipFrom = uid;                               // на другой лист — на то же место, на этот же — со сдвигом
+    this.app.pageClip = null;
+    if (cut) this.deleteSelection();
+    else this.app.status(list.length > 1 ? `Скопировано объектов: ${list.length}` : 'Скопировано');
+    return true;
+  }
+  deleteSelection() {
+    if (this.multi.size < 2) return this.deleteSelectedOrObject();
+    const n = this.multi.size;
+    // картинка документа «удаляется» правкой без нового места, остальное — убирается из правок листа
+    this.updateMany(e => e.type === 'imgedit' ? { ...e, rect: null } : null, `Удалено объектов: ${n}`);
+    this.select(null);
+    return true;
+  }
+  /** Вставка буфера (один объект или несколько). На другой лист — точно на то же место (подписи и штампы
+   *  на одинаковых листах не съезжают); на тот же лист — со сдвигом, чтобы копия не легла поверх; с pt —
+   *  так, чтобы группа начиналась в этой точке. */
+  pasteClip(uid, { pt = null } = {}) {
+    const items = (Array.isArray(this.clip) ? this.clip : this.clip ? [this.clip] : []).filter(e => e.type !== 'imgedit');
+    const p = this.pageOf(uid);
+    if (!items.length || !p) return false;
+    let dx = 0, dy = 0;
+    if (pt) { const b = items.map(bbox); dx = pt[0] - Math.min(...b.map(r => r[0])); dy = pt[1] - Math.min(...b.map(r => r[1])); }
+    else if (uid === this.clipFrom) { dx = 10; dy = 10; }
+    const added = items.map(e => ({ ...moved(e, dx, dy), id: editId() }));
+    this.tool = 'select'; this.syncPalette();
+    this.commit(uid, [...(p.edits || []), ...added], added.length > 1 ? `Вставлено объектов: ${added.length}` : 'Вставлено');
+    this.selectMany(uid, added.map(e => e.id));
+    if (!pt) {
+      if (dx || dy) this.clip = Array.isArray(this.clip) ? this.clip.map(e => moved(e, dx, dy)) : moved(this.clip, dx, dy);
+      this.clipFrom = uid;                             // следующая вставка на этот лист — со сдвигом
+    }
+    return true;
   }
   commit(uid, edits, label, sel) {
     const d = this.doc;
@@ -808,6 +934,14 @@ export class Editor {
     return true;
   }
   duplicateSelected() {
+    if (this.multi.size > 1) {
+      const list = this.selEdits().filter(e => !['imgedit', 'textedit'].includes(e.type)), uid = this.sel.uid, p = this.pageOf(uid);
+      const added = list.map(e => ({ ...moved(e, 12, 12), id: editId() }));
+      if (!added.length) return;
+      this.commit(uid, [...p.edits, ...added], `Копия: ${added.length} объектов`);
+      this.selectMany(uid, added.map(e => e.id));
+      return;
+    }
     const e = this.editOf(); if (!e) return;
     const c = { ...moved(e, 12, 12), id: editId() };
     if (c.type === 'imgedit') return;
@@ -829,11 +963,13 @@ export class Editor {
     if (this.pickRect) { start('pick'); return; }
     if (t === 'select') {
       const hd = ev.target.closest('[data-handle]');
-      if (hd && this.sel?.uid === page.uid) return start('resize', { handle: hd.dataset.handle, orig: this.editOf() });
+      if (hd && this.sel?.uid === page.uid && this.multi.size < 2) return start('resize', { handle: hd.dataset.handle, orig: this.editOf() });
       const ed = ev.target.closest('.ed[data-id]');
       if (ed) {
         const e = this.editOf({ uid: page.uid, id: ed.dataset.id });
         if (!e) return;
+        if (ev.shiftKey || ev.ctrlKey) { this.toggleInSelection(page.uid, e.id); ev.preventDefault(); return; }   // добавить / убрать из выделения
+        if (this.multi.size > 1 && this.multi.has(e.id) && this.sel?.uid === page.uid) return start('multimove', { origs: this.selEdits() });
         if (this.sel?.id !== e.id) this.select({ uid: page.uid, id: e.id });
         return start('move', { orig: e });
       }
@@ -843,7 +979,9 @@ export class Editor {
         const e = { id: editId(), type: 'imgedit', xref: im.xref, from: im.bbox, rect: im.bbox.slice(), bg: this.sampleBg(n, page, im.bbox), preview: this.cropPreview(n, page, im.bbox) };
         return start('objmove', { orig: e });
       }
-      if (this.sel) this.select(null);
+      if (this.sel && !ev.shiftKey) this.select(null);
+      // рамка выделения по пустому месту (без захвата мыши: щелчок по листу по-прежнему выбирает страницу)
+      this.drag = { kind: 'band', n, page, x0: x, y0: y, add: ev.shiftKey };
       return;
     }
     if (t === 'edittext') {
@@ -906,6 +1044,21 @@ export class Editor {
       const r = [x, y - 17, x + 150, y + 17];
       draft.replaceChildren(svgEdit({ type: 'callout', rect: r, point: [d.x0, d.y0], text: 'Выноска', ...this.defaults.callout }));
       d.rect = r;
+      return;
+    }
+    if (d.kind === 'band') {
+      if (!d.moved) return;
+      d.rect = norm([d.x0, d.y0, x, y]);
+      draft.replaceChildren(svgEdit({ type: 'rect', rect: d.rect, stroke: '#2f6bff', width: 1 / k, fill: '#2f6bff14' }));
+      return;
+    }
+    if (d.kind === 'multimove') {
+      if (!d.moved) return;
+      let dx = x - d.x0, dy = y - d.y0;
+      if (ev.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }
+      d.dx = dx; d.dy = dy;
+      for (const o of d.origs) d.n.querySelector(`.ed[data-id="${o.id}"]`)?.setAttribute('transform', `translate(${dx},${dy})`);
+      d.n.querySelectorAll('.selui').forEach(g => g.setAttribute('transform', `translate(${dx},${dy})`));
       return;
     }
     if (d.kind === 'move' || d.kind === 'objmove') {
@@ -978,6 +1131,19 @@ export class Editor {
     if (d.kind === 'shape' && this.tool === 'measure') {
       if (!d.moved) return;
       this.add(page.uid, { id: editId(), type: 'measure', kind: 'distance', points: [[d.x0, d.y0], [d.x1, d.y1]], scale: this.doc.scale || 1, color: this.defaults.measure.color }, 'Измерение длины');
+      return;
+    }
+    if (d.kind === 'band') {
+      if (!d.moved || !d.rect) return;
+      const r = d.rect, hit = b => b[0] < r[2] && r[0] < b[2] && b[1] < r[3] && r[1] < b[3];
+      const ids = (page.edits || []).filter(e => { if (e.type === 'ocr' || (e.type === 'imgedit' && !e.rect)) return false; try { return hit(bbox(e)); } catch { return false; } }).map(e => e.id);
+      const prev = d.add && this.sel?.uid === page.uid ? (this.multi.size > 1 ? [...this.multi] : [this.sel.id]) : [];
+      this.selectMany(page.uid, [...new Set([...prev, ...ids])]);
+      return;
+    }
+    if (d.kind === 'multimove') {
+      if (d.moved && (d.dx || d.dy)) this.updateMany(e => moved(e, d.dx, d.dy), `Перемещение объектов: ${d.origs.length}`);
+      else this.app.viewer.refreshOverlays();
       return;
     }
     if (d.kind === 'move') { if (d.moved && d.cur) this.replace(page.uid, d.cur, `Перемещение: ${LABELS[d.cur.type].toLowerCase()}`); else this.app.viewer.refreshOverlays(); return; }
@@ -1255,7 +1421,7 @@ export class Editor {
     this.app.status('Перетащите изображение на место; углы рамки меняют размер с сохранением пропорций.');
   }
   async insertImage() {
-    const paths = await window.host.openDialog({ title: 'Вставить изображение', filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'webp', 'tif', 'tiff'] }] });
+    const paths = this.app.testHooks?.imagePath ? [this.app.testHooks.imagePath] : await window.host.openDialog({ title: 'Вставить изображение', filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'webp', 'tif', 'tiff', 'wmf', 'emf'] }] });
     if (!paths.length) return;
     try {
       const bmp = await loadImageFile(paths[0]);
@@ -1301,7 +1467,7 @@ export class Editor {
     let imgResult = null;
     const imgPrev = h('div', { class: 'sig-img-prev muted' }, 'Скан подписи или печати: белый фон станет прозрачным');
     const pickImg = h('button', { class: 'btn', onclick: async () => {
-      const p = await window.host.openDialog({ title: 'Скан подписи или печати', filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'tif', 'tiff', 'webp'] }] });
+      const p = await window.host.openDialog({ title: 'Скан подписи или печати', filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'tif', 'tiff', 'webp', 'wmf', 'emf'] }] });
       if (!p.length) return;
       const bmp = await loadImageFile(p[0]);
       const c = document.createElement('canvas'); const kk = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
@@ -1411,6 +1577,8 @@ export class Editor {
     if (type === 'textedit' && edit) rows.push(h('p', { class: 'hint' }, `Было: «${edit.orig}»`));
     if ((type === 'image' || type === 'imgedit') && edit && (type === 'image' || edit.rect)) rows.push(h('button', { class: 'btn wide', onclick: () => this.app.editImage?.(), html: icon('image', 16) + '<span>Повернуть, обрезать, заменить…</span>' }));
     if (type === 'imgedit') rows.push(h('p', { class: 'hint' }, 'Изображение из документа: перетащите или растяните; кнопка выше вернёт его на место. Delete — удалить из документа.'));
+    if (edit && NOPRINT.has(type)) rows.push(h('label', { class: 'check', title: 'Объект виден в программе и в сохранённом PDF, но не печатается и не попадает в Word, Excel и изображения страниц' },
+      h('input', { type: 'checkbox', checked: edit.noprint || null, onchange: ev => this.setNoprint(ev.target.checked) }), 'Не печатать и не экспортировать'));
     this.props.replaceChildren(...rows);
   }
 
@@ -1482,12 +1650,7 @@ export class Editor {
     if (n && (e.type === 'text' || e.type === 'textedit')) { this.setTool('select'); this.openTextEditor(n, p, e); }
   }
   /** Вставить скопированный объект так, чтобы его левый верхний угол оказался в точке pt. */
-  pasteAt(uid, pt) {
-    if (!this.clip || this.clip.type === 'imgedit') return;
-    const b = bbox(this.clip);
-    this.tool = 'select'; this.syncPalette();
-    this.add(uid, { ...moved(this.clip, pt[0] - b[0], pt[1] - b[1]), id: editId() }, 'Вставлено');
-  }
+  pasteAt(uid, pt) { return this.pasteClip(uid, { pt }); }
   quickAdd(uid, kind, [x, y]) {
     this.tool = kind; this.syncPalette();
     if (kind === 'stamp') {
@@ -1525,23 +1688,27 @@ export class Editor {
     }
     if (k === 'Escape') { if (this.cancelPick()) return true; if (this.sel) { this.select(null); return true; } if (this.tool !== 'select') { this.setTool('select'); return true; } return false; }
     if (this.sel) {
-      if (k === 'Delete' || k === 'Backspace') { this.deleteSelectedOrObject(); return true; }
-      if (ctrl && !e.shiftKey && k.toLowerCase() === 'd') { this.duplicateSelected(); return true; }
-      if (ctrl && !e.shiftKey && ['c', 'с'].includes(k.toLowerCase())) { this.clip = { ...this.editOf() }; this.app.pageClip = null; this.app.status('Скопировано'); return true; }
-      if (ctrl && !e.shiftKey && ['x', 'ч'].includes(k.toLowerCase()) && !['imgedit', 'textedit'].includes(this.editOf()?.type)) { this.clip = { ...this.editOf() }; this.app.pageClip = null; this.removeSelected(); return true; }
+      if (k === 'Delete' || k === 'Backspace') { this.deleteSelection(); return true; }
+      if (ctrl && !e.shiftKey && ['d', 'в'].includes(k.toLowerCase())) { this.duplicateSelected(); return true; }
+      if (ctrl && !e.shiftKey && ['c', 'с'].includes(k.toLowerCase())) { this.copySelection(); return true; }
+      if (ctrl && !e.shiftKey && ['x', 'ч'].includes(k.toLowerCase())) { this.copySelection(true); return true; }
       if (k.startsWith('Arrow') && !ctrl) {
         const st = e.shiftKey ? 10 : 1, dx = k === 'ArrowLeft' ? -st : k === 'ArrowRight' ? st : 0, dy = k === 'ArrowUp' ? -st : k === 'ArrowDown' ? st : 0;
+        if (this.multi.size > 1) { this.updateMany(x => ['textedit', 'highlight', 'underline', 'strike'].includes(x.type) ? x : moved(x, dx, dy), 'Сдвиг'); return true; }
         const cur = this.editOf();
         if (cur && !['textedit', 'highlight', 'underline', 'strike'].includes(cur.type)) this.replace(this.sel.uid, moved(cur, dx, dy), 'Сдвиг');
         return true;
       }
       if (k === 'Enter' || k === 'F2') { const cur = this.editOf(), n = this.nodeOf(this.sel.uid); if (n && (cur?.type === 'text' || cur?.type === 'textedit')) { this.openTextEditor(n, this.pageOf(this.sel.uid), cur); return true; } }
     }
-    if (ctrl && ['v', 'м'].includes(k.toLowerCase()) && this.clip && this.clip.type !== 'imgedit') {
+    if (ctrl && ['v', 'м'].includes(k.toLowerCase()) && this.clip && (Array.isArray(this.clip) || this.clip.type !== 'imgedit')) {
       const t = this.currentTarget(); if (!t) return false;
-      this.add(t.uid, { ...moved(this.clip, 10, 10), id: editId() }, 'Вставлено');
-      this.clip = moved(this.clip, 10, 10);
-      return true;
+      return this.pasteClip(t.uid);
+    }
+    // Ctrl+A с инструментом «Выбор» — все объекты текущего листа (без выбора инструмента — все страницы, как раньше)
+    if (ctrl && !e.shiftKey && ['a', 'ф'].includes(k.toLowerCase()) && this.tool === 'select' && this.doc && !document.activeElement?.closest?.('#side')) {
+      const t = this.currentTarget();
+      if (t && this.selectAllOnPage(t.uid)) return true;
     }
     if (!ctrl && !e.altKey && k.length === 1 && this.doc) {
       const t = TOOLS.find(x => x && x[3] === k.toUpperCase() || x && x[3] === RU_KEYS[k.toUpperCase()]);

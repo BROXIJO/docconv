@@ -7,10 +7,12 @@ ROOT = Path(SPECPATH).parent
 VOSK_MODEL = Path(__import__("os").environ.get("LOCALAPPDATA", "")) / "docconv" / "vosk" / "vosk-model-small-ru-0.22"
 
 datas = [(str(ROOT / "third_party" / "tessdata"), "tessdata")]
+# LibreDWG (GPL) — чтение DWG без ODA File Converter
+datas.append((str(ROOT / "third_party" / "libredwg"), "libredwg"))
 if VOSK_MODEL.exists():
     datas.append((str(VOSK_MODEL), "vosk/vosk-model-small-ru-0.22"))
 binaries, hidden = [], []
-for pkg in ("vosk", "uharfbuzz"):
+for pkg in ("vosk", "uharfbuzz", "ezdxf"):             # ezdxf — чертежи DXF/DWG (импортируется по требованию)
     d, b, h = collect_all(pkg)
     datas += d; binaries += b; hidden += h
 hidden += collect_submodules("pyhanko") + collect_submodules("pyhanko_certvalidator") + collect_submodules("fontTools.subset") \

@@ -15,6 +15,9 @@ build/app.png
 
 # модели OCR — чужие данные, см. third_party/README.txt
 third_party/tessdata/
+third_party/libredwg/
+# личная папка ошибок — не публикуется и не входит в установщик
+Ошибки/
 
 # Electron и тестовые наборы страниц
 studio/node_modules/

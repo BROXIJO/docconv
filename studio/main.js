@@ -60,7 +60,10 @@ class Core {
     if (msg.event) return broadcast('core-event', msg);
     const w = this.wait.get(msg.id); if (!w) return;
     this.wait.delete(msg.id);
-    if (msg.error) return w.reject(Object.assign(new Error(msg.error.message), { kind: msg.error.kind }));
+    if (msg.error) {
+      if (msg.error.kind !== 'Cancelled') errLog(`[ядро] ${w.method}: ${msg.error.kind}: ${msg.error.message}`);
+      return w.reject(Object.assign(new Error(msg.error.message), { kind: msg.error.kind }));
+    }
     const r = msg.result;
     // списки и простые значения — как есть; к объектам добавляем время выполнения в ядре
     w.resolve(r && typeof r === 'object' && !Array.isArray(r) ? { ...r, _ms: msg.ms } : r);
@@ -70,7 +73,7 @@ class Core {
     await this.ready;
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
-      this.wait.set(id, { resolve, reject });
+      this.wait.set(id, { resolve, reject, method });
       this.proc.stdin.write(JSON.stringify({ id, method, params }) + '\n');
     });
   }
@@ -79,6 +82,13 @@ class Core {
 const logFile = path.join(process.env.LOCALAPPDATA || app.getPath('temp'), 'docconv', 'studio.log');
 fs.mkdirSync(path.dirname(logFile), { recursive: true });
 function log(s) { try { fs.appendFileSync(logFile, `${new Date().toISOString()} ${s}\n`); } catch {} }
+// журнал ошибок в личной папке «Ошибки» — только при запуске из исходников (не в установленной программе и не в автотестах)
+const ERR_DIR = !PACKED && !TEST_OUT ? path.resolve(__dirname, '..', 'Ошибки') : null;
+function errLog(s) {
+  if (!ERR_DIR) return;
+  try { fs.mkdirSync(ERR_DIR, { recursive: true }); fs.appendFileSync(path.join(ERR_DIR, 'журнал.log'), `${new Date().toLocaleString('ru')}  ${s}\n`); } catch {}
+}
+process.on('uncaughtException', e => { log('[main] ' + e.stack); errLog('[основной процесс] ' + e.stack); });
 function broadcast(ch, msg) { for (const w of BrowserWindow.getAllWindows()) w.webContents.send(ch, msg); }
 
 // ------------------------------------------------------------------ протоколы
@@ -137,9 +147,9 @@ function createWindow() {
   win.once('ready-to-show', () => { win.show(); if (TEST_OUT) win.focus(); });
   win.webContents.on('console-message', (e) => {
     const { level, message, sourceId, lineNumber } = e;
-    if (level === 'error' || level === 3) { errors.push(`${message} (${sourceId}:${lineNumber})`); log('[ui] ' + message); }
+    if (level === 'error' || level === 3) { errors.push(`${message} (${sourceId}:${lineNumber})`); log('[ui] ' + message); errLog(`[интерфейс] ${message} (${sourceId}:${lineNumber})`); }
   });
-  win.webContents.on('render-process-gone', (_e, d) => { errors.push('renderer gone: ' + d.reason); log('renderer gone ' + d.reason); });
+  win.webContents.on('render-process-gone', (_e, d) => { errors.push('renderer gone: ' + d.reason); log('renderer gone ' + d.reason); errLog('[интерфейс] процесс завершился: ' + d.reason); });
   win.on('close', e => {
     if (win.forceClose || TEST_OUT) return;
     e.preventDefault();
@@ -185,6 +195,46 @@ ipcMain.handle('dialog:dir', async (_e, opts) => {
   return r.canceled ? null : r.filePaths[0];
 });
 ipcMain.handle('shell:show', (_e, p) => shell.showItemInFolder(p));
+
+// ---- ODA File Converter: официальный установщик с opendesign.com, запускается с обычным окном установки
+const ODA_URL = 'https://www.opendesign.com/guestfiles/get?filename=ODAFileConverter_QT6_vc16_amd64dll.msi';
+ipcMain.handle('oda:install', async () => {
+  try {
+    const r = await fetch(ODA_URL);
+    if (!r.ok) return { ok: false, error: `HTTP ${r.status}` };
+    const buf = Buffer.from(await r.arrayBuffer());
+    if (buf.length < 1e6 || buf.readUInt32LE(0) !== 0xE011CFD0) return { ok: false, error: 'not an MSI' };
+    const f = path.join(app.getPath('temp'), 'ODAFileConverter_setup.msi');
+    fs.writeFileSync(f, buf);
+    const err = await shell.openPath(f);
+    return err ? { ok: false, error: err } : { ok: true };
+  } catch (e) { return { ok: false, error: e.message }; }
+});
+
+// ---- печать: страницы-картинки (их готовит ядро) в скрытом окне, каждая — на листе своего размера;
+// системное окно печати Windows (принтер, диапазон страниц, копии). toPdf — для автотестов: вместо принтера в PDF.
+ipcMain.handle('print:pages', async (_e, { dir, pages, title, toPdf }) => {
+  const sizes = [...new Set(pages.map(p => `${p.w}x${p.h}`))];
+  const cls = Object.fromEntries(sizes.map((s, i) => [s, `s${i}`]));
+  const css = sizes.map(s => { const [w, h] = s.split('x'); return `@page ${cls[s]} { size: ${w}mm ${h}mm; margin: 0 }\n.${cls[s]} { page: ${cls[s]}; width: ${w}mm; height: ${h}mm }`; }).join('\n');
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const body = pages.map((p, i) => `<img class="${cls[`${p.w}x${p.h}`]}" src="${pathToFileURL(p.path).href}"${i < pages.length - 1 ? ' style="break-after: page"' : ''}>`).join('\n');
+  const html = path.join(dir, 'print.html');
+  fs.writeFileSync(html, `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title || 'DocConv Studio')}</title><style>\n`
+    + `@page { margin: 0 }\nhtml, body { margin: 0; padding: 0 }\nimg { display: block; object-fit: fill }\n${css}\n</style></head><body>\n${body}\n</body></html>`);
+  const pw = new BrowserWindow({ show: false, parent: win, webPreferences: { sandbox: true, contextIsolation: true, javascript: false } });
+  const cleanup = () => { try { pw.destroy(); } catch {} setTimeout(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }, 2000); };
+  try {
+    await pw.loadFile(html);
+    if (toPdf) {
+      const data = await pw.webContents.printToPDF({ preferCSSPageSize: true, printBackground: true, margins: { marginType: 'none' } });
+      fs.writeFileSync(toPdf, data);
+      return { ok: true, pdf: toPdf };
+    }
+    return await new Promise(resolve => pw.webContents.print({ silent: false, printBackground: true, margins: { marginType: 'none' } },
+      (ok, reason) => resolve({ ok, reason: ok ? '' : reason })));
+  } finally { cleanup(); }
+});
 ipcMain.handle('app:close-confirmed', () => { win.forceClose = true; win.close(); });
 const TEST_PART = (process.argv.find(a => a.startsWith('--test-part=')) || '').split('=')[1] || 'all';
 ipcMain.handle('app:info', () => ({ test: !!TEST_OUT, part: TEST_PART, fakeAudio: !!FAKE_AUDIO, root: ROOT, version: require('./package.json').version }));

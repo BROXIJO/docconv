@@ -229,6 +229,10 @@ export async function run(app) {
     const { runFixes } = await import('./test_fixes.js');
     await runFixes(app, { D, TMP, root: info.root, check, mouse, drag, click, report });
   } catch (e) { check('проверка исправлений без исключений', false, e.stack || String(e)); }
+  if (info.part === 'all' || info.part === 'new') try {
+    const { runNew } = await import('./test_new.js');
+    await runNew(app, { D, TMP, root: info.root, check, mouse, drag, click, report });
+  } catch (e) { check('проверка новых функций без исключений', false, e.stack || String(e)); }
   if (prevLang === null) localStorage.removeItem('lang'); else localStorage.setItem('lang', prevLang);
   if (prevOcr === null) localStorage.removeItem('ocr-lang'); else localStorage.setItem('ocr-lang', prevOcr);
   report.failed = report.checks.filter(c => !c.ok).length;

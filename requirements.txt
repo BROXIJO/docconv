@@ -13,3 +13,4 @@ pyHanko[opentype] # MIT — цифровая подпись (.pfx/.p12)
 vosk             # Apache 2.0 — диктовка офлайн; модель vosk-model-small-ru-0.22 (Apache 2.0, ~45 МБ)
                  # распаковать в %LOCALAPPDATA%\docconv\vosk\  (https://alphacephei.com/vosk/models)
 # Внешние программы: LibreOffice (обратный рендер DOCX/XLSX → PDF), Tesseract OCR 5.4
+ezdxf==1.4.2

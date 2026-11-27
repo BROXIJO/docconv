@@ -554,7 +554,42 @@ def image_bytes(doc: pymupdf.Document, img: ImageL, page_index: int | None = Non
         if not _plain(pix):
             pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
         pix = pymupdf.Pixmap(pix, mask)
+    else:
+        stencil = doc.xref_get_key(xref, "Mask")
+        if stencil[0] == "xref":                     # маска-трафарет /Mask: без неё фон картинки чёрный
+            try:
+                return _stencil_png(doc, pix, int(stencil[1].split()[0])), "png"
+            except Exception:                        # noqa: BLE001 — нечитаемая маска: картинка как есть
+                pass
     return pixmap_png(pix), "png"
+
+
+def _stencil_png(doc: pymupdf.Document, pix: pymupdf.Pixmap, mask_xref: int) -> bytes:
+    """Картинка с маской-трафаретом (/Mask на 1-битный /ImageMask): закрытые маской точки — прозрачные.
+    Смысл значений маски зависит от /Decode; выбираем вариант, при котором прозрачной становится
+    «пустая» часть картинки (там, куда трафарет не пускает краску, растр обычно чёрный)."""
+    import numpy as np
+    from PIL import Image
+    if pix.alpha:
+        pix = pymupdf.Pixmap(pix, 0)
+    if not _plain(pix) or pix.n != 3:
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+    rgb = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.stride // 1)[:, :pix.width * 3].reshape(pix.height, pix.width, 3)
+    m = pymupdf.Pixmap(doc, mask_xref)
+    mg = Image.frombytes("L", (m.width, m.height), bytes(m.samples)[:m.width * m.height] if m.n == 1 else
+                         bytes(pymupdf.Pixmap(pymupdf.csGRAY, m).samples)[:m.width * m.height])
+    if mg.size != (pix.width, pix.height):
+        mg = mg.resize((pix.width, pix.height), Image.NEAREST)
+    a = np.asarray(mg) > 127
+    light = rgb.mean(axis=2)
+    # вариант 1: закрыто там, где маска светлая; вариант 2 — наоборот
+    dark1 = light[a].mean() if a.any() else 255
+    dark2 = light[~a].mean() if (~a).any() else 255
+    keep = ~a if dark1 <= dark2 else a
+    rgba = np.dstack([rgb, np.where(keep, 255, 0).astype(np.uint8)])
+    buf = io.BytesIO()
+    Image.fromarray(rgba, "RGBA").save(buf, "PNG")
+    return buf.getvalue()
 
 
 def _plain(pix: pymupdf.Pixmap) -> bool:
@@ -633,8 +668,28 @@ def page_content(lay: PageLayout, typo: Typo, opts: DocxOptions, ids: Ids, pkg: 
         # с запасом до правого края листа, чтобы рендер с чуть другими метриками не перенёс строку.
         box = (x0, top, max(x1 + 2.0, lay.page.width_mm - 3.0), bottom)
         paras, _ = paragraphs_xml(b.lines, box, typo, opts)
-        runs.append(textbox(ids, box, paras, "Текст", 2000 + ids.doc_pr, wrap=multi))
+        # текст — поверх картинок и графики (в PDF он рисуется последним; белые заливки клеток не закрывают его)
+        runs.append(textbox(ids, box, paras, "Текст", 70000 + ids.doc_pr, wrap=multi))
+    runs += vertical_text(lay, typo, opts, ids)
     return "".join(runs)
+
+
+def vertical_text(lay: PageLayout, typo: Typo, opts: DocxOptions, ids: Ids) -> list[str]:
+    """Строки, повёрнутые на 90° / 270° (графы «Согласовано», «Инв. № подл.» на поле листа, подписи осей):
+    надпись с вертикальным направлением текста на том же месте."""
+    out = []
+    for ln in lay.page.lines():
+        a = ln.angle_deg % 360
+        if not (abs(a - 90) < 1 or abs(a - 270) < 1) or not ln.text.strip():
+            continue
+        runs = "".join(run_xml(s.text, s, typo, 0, opts) for s in ln.spans if s.text)
+        para = (f'<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>'
+                f'<w:ind w:left="0" w:right="0"/></w:pPr>{runs}</w:p>')
+        x0, y0, x1, y1 = ln.bbox
+        box = (x0 - 0.3, y0 - 0.5, x1 + 0.3, y1 + 0.5)
+        vert = "vert270" if abs(a - 90) < 1 else "vert"          # 90° — читается снизу вверх
+        out.append(textbox(ids, box, para, "Текст", 70000 + ids.doc_pr, wrap=False).replace('vert="horz"', f'vert="{vert}"', 1))
+    return out
 
 
 def section_xml(lay: PageLayout, header_rid: str | None) -> str:

@@ -293,18 +293,49 @@ def _xref_pixmap(doc: pymupdf.Document, xref: int):
     return {"pixmap": pix}
 
 
-def insert_runs(page, pt_fn, x, y, text, path, size, color, opacity, fname, morph=None, overlay=True):
+def insert_runs(page, pt_fn, x, y, text, path, size, color, opacity, fname, morph=None, overlay=True, oc=0):
     """Строка в содержимое страницы: по отрезкам, каждый — шрифтом, где есть его знаки (урезанная копия)."""
     text = text.replace(" ", " ").replace("­", "")
     for t, f in text_runs(text, path):
         fp = use_font(f)
         page.insert_text(pt_fn(x, y), t, fontsize=size, fontname=fname(fp), fontfile=fp, color=color,
-                         fill_opacity=opacity, rotate=page.rotation, morph=morph, overlay=overlay)
+                         fill_opacity=opacity, rotate=page.rotation, morph=morph, overlay=overlay, oc=oc)
         x += _font_obj(f).text_length(t, fontsize=size)
 
 
-def _insert_line(page, pt_fn, x, y, text, path, size, color, opacity, fname):
-    insert_runs(page, pt_fn, x, y, text, path, size, color, opacity, fname)
+def _insert_line(page, pt_fn, x, y, text, path, size, color, opacity, fname, oc=0):
+    insert_runs(page, pt_fn, x, y, text, path, size, color, opacity, fname, oc=oc)
+
+
+# правки с пометкой «не печатать и не экспортировать» (noprint): при печати и экспорте их нет вовсе,
+# в сохранённом PDF они видны на экране, но не печатаются — аннотации без флага «печать»,
+# содержимое страницы — в слое (OCG), выключенном для печати
+NOPRINT_TYPES = {"text", "image", "whiteout", "rect", "ellipse", "line", "arrow", "ink", "highlight", "underline",
+                 "strike", "note", "stamp", "callout", "measure"}
+
+
+def noprint(e: dict) -> bool:
+    return bool(e.get("noprint")) and e.get("type") in NOPRINT_TYPES
+
+
+def noprint_ocg(doc: pymupdf.Document) -> int:
+    """Слой «Не печатать» документа: виден на экране, выключен при печати."""
+    x = getattr(doc, "_dc_noprint", 0)
+    if x:
+        return x
+    from .i18n import t as L
+    x = doc.add_ocg(L("Не печатать"), on=True)
+    doc.xref_set_key(x, "Usage", "<</Print<</PrintState/OFF>>/View<</ViewState/ON>>>>")
+    cat = doc.pdf_catalog()
+    doc.xref_set_key(cat, "OCProperties/D/AS",
+                     f"[<</Event/Print/Category[/Print]/OCGs[{x} 0 R]>><</Event/View/Category[/View]/OCGs[{x} 0 R]>>]")
+    doc._dc_noprint = x
+    return x
+
+
+def mark_noprint(annot, e: dict) -> None:
+    if noprint(e):
+        annot.set_flags(annot.flags & ~pymupdf.PDF_ANNOT_IS_PRINT)
 
 
 def apply_edits(page: pymupdf.Page, edits: list[dict]) -> dict:
@@ -355,11 +386,12 @@ def apply_edits(page: pymupdf.Page, edits: list[dict]) -> dict:
             page.insert_image(rect(e["rect"]), keep_proportion=False, rotate=0, **src)
     for e in edits:
         t = e["type"]
+        oc = noprint_ocg(page.parent) if noprint(e) else 0
         if t == "whiteout":
-            page.draw_rect(rect(e["rect"]), color=None, fill=_rgb(e.get("fill"), (1, 1, 1)), overlay=True)
+            page.draw_rect(rect(e["rect"]), color=None, fill=_rgb(e.get("fill"), (1, 1, 1)), overlay=True, oc=oc)
         elif t == "image":
             page.insert_image(rect(e["rect"]), stream=_image_bytes(e["data"]), keep_proportion=False,
-                              overlay=True)
+                              overlay=True, oc=oc)
         elif t == "text":
             path, _, _ = font_file(e.get("font") or "Arial", bool(e.get("bold")), bool(e.get("italic")))
             size = float(e.get("size") or 12)
@@ -372,7 +404,7 @@ def apply_edits(page: pymupdf.Page, edits: list[dict]) -> dict:
                 w = text_width(ln, path, size)
                 x = x0 if align == 0 else (x0 + (x1 - x0 - w) / 2 if align == 1 else x1 - w)
                 _insert_line(page, pt, x, y0 + ASC_K * size + i * LINE_K * size, ln, path, size,
-                             _rgb(e.get("color")), float(e.get("opacity", 1)), fname)
+                             _rgb(e.get("color")), float(e.get("opacity", 1)), fname, oc=oc)
         elif t == "textedit":
             if not e.get("text"):
                 continue
@@ -429,6 +461,7 @@ def apply_edits(page: pymupdf.Page, edits: list[dict]) -> dict:
             a.set_colors(stroke=_rgb(e.get("color"), (1, 0.8, 0.1)))
         a.set_info(title=e.get("author") or "DocConv Studio", content=e.get("text", "") if t != "note" else e.get("text", ""))
         a.update(opacity=op if op < 1 else None)
+        mark_noprint(a, e)
         if t == "note" and e.get("replies"):
             from .extra import add_replies
             add_replies(page, a, e)

@@ -16,8 +16,8 @@ import { startI18n } from './i18n.js';
 
 const host = window.host;
 const OPEN_FILTERS = [
-  { name: 'Документы и изображения', extensions: ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'odt', 'ods', 'rtf', 'pptx', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'gif', 'webp'] },
-  { name: 'PDF', extensions: ['pdf'] }, { name: 'Word', extensions: ['docx', 'doc'] }, { name: 'Excel', extensions: ['xlsx', 'xls'] },
+  { name: 'Документы и изображения', extensions: ['pdf', 'docx', 'doc', 'xlsx', 'xls', 'odt', 'ods', 'rtf', 'pptx', 'png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'gif', 'webp', 'dwg', 'dxf'] },
+  { name: 'PDF', extensions: ['pdf'] }, { name: 'AutoCAD', extensions: ['dwg', 'dxf'] }, { name: 'Word', extensions: ['docx', 'doc'] }, { name: 'Excel', extensions: ['xlsx', 'xls'] },
   { name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'gif', 'webp'] },
 ];
 
@@ -55,6 +55,8 @@ class App {
     const exportMenu = h('div', { class: 'menu' },
       h('button', { onclick: () => this.exportAs('docx'), html: icon('word', 18) + '<span>Word (.docx), фиксированная верстка</span>' }),
       h('button', { onclick: () => this.exportAs('xlsx'), html: icon('excel', 18) + '<span>Excel (.xlsx)</span>' }),
+      h('button', { onclick: () => this.exportAs('dwg'), html: icon('cad', 18) + '<span>AutoCAD (.dwg) — каждая страница листом</span>' }),
+      h('button', { onclick: () => this.exportAs('dxf'), html: icon('cad', 18) + '<span>AutoCAD DXF (.dxf)</span>' }),
       h('button', { onclick: () => this.saveAs(), html: icon('pdf', 18) + '<span>PDF…</span>' }));
     $('#topbar').append(
       h('div', { class: 'brand', html: icon('logo', 26) }),
@@ -64,12 +66,13 @@ class App {
       h('button', { class: 'cmdk-btn', title: 'Найти команду (Ctrl+K)', onclick: () => this.palette.open(), html: icon('search', 15) + '<span>Команды</span><kbd>Ctrl+K</kbd>' }),
       b('settings', 'Параметры (Ctrl+,)', () => F.settingsDialog(this), { act: 'settings' }),
       b('moon', 'Тема (Ctrl+Shift+L)', () => this.toggleTheme(), { act: 'theme' }),
+      b('print', 'Печать (Ctrl+P)', () => this.print(), { act: 'doc' }),
       h('button', { class: 'btn', 'data-need': 'doc', onclick: () => this.save(), html: icon('save', 16) + '<span>Сохранить</span>', title: 'Сохранить PDF (Ctrl+S)' }),
       h('div', { class: 'dropdown' }, h('button', { class: 'btn primary', 'data-need': 'doc', onclick: e => e.currentTarget.parentElement.classList.toggle('open'), html: icon('download', 16) + '<span>Экспорт</span>' + icon('chevron-down', 14) }), exportMenu));
     document.addEventListener('click', e => { if (!e.target.closest('.dropdown')) document.querySelectorAll('.dropdown.open').forEach(d => d.classList.remove('open')); });
     $('#toolbar').append(
       b('open', 'Открыть (Ctrl+O)', () => this.openDialog(), { label: 'Открыть' }),
-      b('merge', 'Добавить файлы в документ — объединение (Ctrl+Shift+I)', () => this.addFilesDialog(), { label: 'Объединить', act: 'doc' }),
+      b('merge', 'Объединить файлы (Ctrl+Shift+I): в открытый документ или сразу несколько файлов в новый', () => this.addFilesDialog(), { label: 'Объединить' }),
       sep(),
       b('undo', 'Отменить (Ctrl+Z)', () => this.undo(), { act: 'undo' }),
       b('redo', 'Повторить (Ctrl+Y)', () => this.redo(), { act: 'redo' }),
@@ -117,8 +120,10 @@ class App {
           h('div', { class: 'badge', html: icon('upload', 30) }),
           h('h2', {}, 'Перетащите файлы сюда'),
           h('p', { class: 'muted' }, 'PDF, DOCX, XLSX, PNG, JPG, TIFF — несколько файлов откроются вкладками'),
-          h('button', { class: 'btn primary big', onclick: () => this.openDialog(), html: icon('open', 18) + '<span>Выбрать файлы</span>' }),
-          h('span', { class: 'hint' }, 'Ctrl+O'))));
+          h('div', { class: 'welcome-actions' },
+            h('button', { class: 'btn primary big', onclick: () => this.openDialog(), html: icon('open', 18) + '<span>Выбрать файлы</span>' }),
+            h('button', { class: 'btn big', onclick: () => this.mergeFilesDialog(), html: icon('merge', 18) + '<span>Объединить файлы…</span>' })),
+          h('span', { class: 'hint' }, 'Ctrl+O — открыть · Ctrl+Shift+I — объединить несколько файлов в один PDF'))));
   }
 
   toolsMenu() {
@@ -368,14 +373,72 @@ class App {
           if (!r.converted) { this.loadFields(r.path); this.loadLayers(r.path); }
           if (r.converted) toast(`«${name}» открыт как страницы (преобразован в PDF). Сохранение — в новый PDF.`, 'info', 5000);
         } catch (e) {
-          toast(`Не удалось открыть «${p.split(/[\\/]/).pop()}»: ${e.message}`, 'error', 7000);
+          if (/ODA File Converter/.test(e.message)) this.ensureOda(true);
+          else toast(`Не удалось открыть «${p.split(/[\\/]/).pop()}»: ${e.message}`, 'error', 7000);
         }
       }
     });
     return opened;
   }
+  /** Печать: страницы со всеми правками (без объектов «не печатать») — в системное окно печати Windows. */
+  async print(uids = null) {
+    const d = this.active; if (!d) return;
+    const list = uids ? d.pages.filter(p => uids.includes(p.uid)) : d.pages;
+    if (!list.length) return;
+    let job;
+    try {
+      job = await withBusy('Подготовка к печати', `${list.length} ${plural(list.length, 'страница', 'страницы', 'страниц')}`,
+        () => host.core('print_pages', { pages: d.spec(list), dpi: list.length > 300 ? 150 : 200, marks: d.marks || null }), { cancel: true });
+    } catch (e) { if (!e.cancelled) toast(`Не удалось подготовить печать: ${e.message}`, 'error', 7000); return; }
+    if (!job) return;
+    const r = await host.printPages({ dir: job.dir, pages: job.pages, title: d.title, toPdf: this.testHooks?.printToPdf || null });
+    this.lastPrint = r;
+    if (r.ok) this.status(r.pdf ? `Печать: ${r.pdf}` : `Отправлено на печать: ${list.length} ${plural(list.length, 'страница', 'страницы', 'страниц')}`);
+    else if (r.reason && !/cancel/i.test(r.reason)) toast(`Печать не выполнена: ${r.reason}`, 'error', 6000);
+  }
+  /** Объединение сразу нескольких файлов в новый документ (без открытого документа): выбор, порядок, сборка. */
+  async mergeFilesDialog(initial = null) {
+    let files = initial || await host.openDialog({ title: 'Объединить файлы', filters: OPEN_FILTERS });
+    if (!files.length) return null;
+    const list = h('div', { class: 'merge-list' });
+    const name = p => p.split(/[\\/]/).pop();
+    const draw = () => list.replaceChildren(...files.map((p, i) => h('div', { class: 'merge-row' },
+      h('span', { class: 'merge-n' }, String(i + 1)), h('span', { class: 'merge-name', title: p, translate: 'no' }, name(p)),
+      h('button', { class: 'icon-btn', title: 'Выше', disabled: i === 0 || null, html: icon('chevron-up', 15), onclick: () => { [files[i - 1], files[i]] = [files[i], files[i - 1]]; draw(); } }),
+      h('button', { class: 'icon-btn', title: 'Ниже', disabled: i === files.length - 1 || null, html: icon('chevron-down', 15), onclick: () => { [files[i + 1], files[i]] = [files[i], files[i + 1]]; draw(); } }),
+      h('button', { class: 'icon-btn', title: 'Убрать из списка', html: icon('x', 15), onclick: () => { files.splice(i, 1); draw(); } }))));
+    draw();
+    const more = h('button', { class: 'btn', onclick: async () => { const p = await host.openDialog({ title: 'Объединить файлы', filters: OPEN_FILTERS }); files.push(...p.filter(x => !files.includes(x))); draw(); } }, 'Добавить файлы…');
+    const sortBtn = h('button', { class: 'btn', onclick: () => { files.sort((a, b) => name(a).localeCompare(name(b), undefined, { numeric: true })); draw(); } }, 'По имени');
+    const ok = this.testHooks?.mergeOk ? true : await dialog({ title: 'Объединить файлы в один документ', wide: true, ok: 'Объединить',
+      body: h('div', {}, h('p', { class: 'hint' }, 'Порядок файлов — порядок страниц в документе. Названия файлов станут закладками.'), list, h('div', { class: 'row' }, more, sortBtn)),
+      onOk: () => files.length ? true : (toast('Выберите файлы.', 'warn'), false) });
+    if (!ok || !files.length) return null;
+    const doc = new Doc({ title: 'Объединённый документ', path: null });
+    doc.pages = [];
+    const toc = [];
+    await withBusy('Объединение', `${files.length} ${plural(files.length, 'файл', 'файла', 'файлов')}`, async () => {
+      for (const p of files) {
+        try {
+          const { r, pages } = await this.importPages(p);
+          if (!pages.length) continue;
+          doc.pages.push(...pages);
+          toc.push({ level: 1, title: name(p).replace(/\.[^.]+$/, ''), uid: pages[0].uid });
+          for (const [level, title, idx] of r.toc || []) if (pages[idx]) toc.push({ level: level + 1, title, uid: pages[idx].uid });
+          if (!r.converted) { this.loadFields(r.path, false); this.loadLayers(r.path); }
+        } catch (e) { toast(`«${name(p)}»: ${e.message}`, 'error', 7000); }
+      }
+    });
+    if (!doc.pages.length) return null;
+    doc.toc = toc;
+    doc.selection = new Set([doc.pages[0].uid]);
+    doc.history.cleanAt = -1;                          // новый документ ещё не сохранён
+    this.addDoc(doc);
+    toast(`Объединено: ${doc.pages.length} ${plural(doc.pages.length, 'страница', 'страницы', 'страниц')} из ${files.length} ${plural(files.length, 'файла', 'файлов', 'файлов')}. Сохраните документ (Ctrl+S).`, 'ok', 6000);
+    return doc;
+  }
   async addFilesDialog() {
-    if (!this.active) return;
+    if (!this.active) return this.mergeFilesDialog();
     const paths = await host.openDialog({ title: 'Добавить файлы в документ', filters: OPEN_FILTERS });
     if (paths.length) await this.importInto(this.active, paths, this.insertIndex());
   }
@@ -612,17 +675,38 @@ class App {
     document.querySelectorAll('.dropdown.open').forEach(x => x.classList.remove('open'));
     const list = (pages || d.pages).filter(x => !x.tocPage);
     const suffix = pages ? `_стр${d.indexOf(pages[0].uid) + 1}${pages.length > 1 ? `-${d.indexOf(pages.at(-1).uid) + 1}` : ''}` : '';
-    const p = this.testHooks?.saveAs || await host.saveDialog({ title: format === 'docx' ? 'Экспорт в Word' : 'Экспорт в Excel', defaultPath: `${d.title}${suffix}.${format}`,
-      filters: [{ name: format === 'docx' ? 'Word' : 'Excel', extensions: [format] }] });
+    const names = { docx: ['Экспорт в Word', 'Word'], xlsx: ['Экспорт в Excel', 'Excel'], dwg: ['Экспорт в AutoCAD (DWG)', 'AutoCAD DWG'], dxf: ['Экспорт в AutoCAD (DXF)', 'AutoCAD DXF'] }[format];
+    if (format === 'dwg' && !(await this.ensureOda())) return;
+    const p = this.testHooks?.saveAs || await host.saveDialog({ title: names[0], defaultPath: `${d.title}${suffix}.${format}`,
+      filters: [{ name: names[1], extensions: [format] }] });
     if (!p) return;
     try {
       const r = await withBusy('Экспорт', `${list.length} ${plural(list.length, 'страница', 'страницы', 'страниц')}: анализ геометрии и сборка файла`,
         () => host.core('export', { pages: d.spec(list), out: p, format, marks: d.marks || null }));
       const warns = (r.issues || []).filter(i => i.level !== 'info').length;
-      toast(`Экспорт готов${warns ? `, замечаний: ${warns}` : ''}`, warns ? 'warn' : 'ok', 6000, { label: 'Показать', run: () => host.showInFolder(p) });
+      if (r.sheets) toast(`Чертёж сохранён: листов ${r.sheets}${r.images ? `, картинки — в папке «${r.images_dir.split(/[\\/]/).pop()}» рядом с файлом` : ''}`, 'ok', 8000, { label: 'Показать', run: () => host.showInFolder(p) });
+      else toast(`Экспорт готов${warns ? `, замечаний: ${warns}` : ''}`, warns ? 'warn' : 'ok', 6000, { label: 'Показать', run: () => host.showInFolder(p) });
       this.lastExport = { path: p, ...r };
       return r;
-    } catch (e) { toast(`Экспорт не удался: ${e.message}`, 'error', 8000); }
+    } catch (e) {
+      if (/ODA File Converter/.test(e.message) && await this.ensureOda(true)) return this.exportAs(format, pages);
+      toast(`Экспорт не удался: ${e.message}`, 'error', 8000);
+    }
+  }
+  /** DWG читает и пишет бесплатный ODA File Converter (Open Design Alliance): его ставит сам пользователь
+   *  с сайта разработчика. Без него DWG открываются встроенным LibreDWG, а сохраняются только в DXF. */
+  async ensureOda(force = false) {
+    const st = await host.core('cad_status', {}).catch(() => ({}));
+    if (st.oda && !force) return true;
+    const ok = this.testHooks?.odaAnswer ?? await confirm('ODA File Converter',
+      'Для чертежей DWG нужен бесплатный ODA File Converter от Open Design Alliance (около 35 МБ). Скачать установщик с сайта opendesign.com и запустить его? После установки повторите действие. Без него чертёж можно сохранить в DXF — AutoCAD открывает его как обычный чертёж.',
+      'Скачать и установить', 'Отмена');
+    if (!ok) return false;
+    try {
+      const r = await withBusy('ODA File Converter', 'Загрузка установщика с opendesign.com', () => host.installOda());
+      toast(r.ok ? 'Установщик ODA File Converter запущен. Когда установка закончится, повторите действие.' : `Не удалось скачать ODA File Converter: ${r.error}`, r.ok ? 'info' : 'error', 9000);
+    } catch (e) { toast(`Не удалось скачать ODA File Converter: ${e.message}`, 'error', 8000); }
+    return false;
   }
   /** Страницы — картинками PNG (одна — файлом, несколько — в папку). */
   async exportImages(pages) {
@@ -785,7 +869,8 @@ class App {
         [ctrl && e.shiftKey && (k === '+' || k === '=') && d, () => this.rotate(90)],
         [ctrl && e.shiftKey && (k === '-' || k === '_') && d, () => this.rotate(-90)],
         [ctrl && e.shiftKey && k.toLowerCase() === 'n' && d, () => this.insertBlank()],
-        [ctrl && e.shiftKey && k.toLowerCase() === 'i' && d, () => this.addFilesDialog()],
+        [ctrl && e.shiftKey && (k.toLowerCase() === 'i' || k.toLowerCase() === 'ш'), () => this.addFilesDialog()],
+        [ctrl && !e.shiftKey && (k.toLowerCase() === 'p' || k.toLowerCase() === 'з') && d, () => this.print()],
         [ctrl && e.shiftKey && k.toLowerCase() === 'l', () => this.toggleTheme()],
         [ctrl && !e.shiftKey && (k === '=' || k === '+') && d, () => this.viewer.zoomBy(1.2)],
         [ctrl && !e.shiftKey && k === '-' && d, () => this.viewer.zoomBy(1 / 1.2)],
@@ -830,6 +915,7 @@ class App {
 startI18n();
 window.app = new App();
 const info = await host.info();
+$("#st-ver").textContent = `v${info.version}`;            // версия — бледно в правом нижнем углу
 if (info.test) import('./test.js').then(m => m.run(window.app));
 else {
   await window.app.autosave.recover();                 // несохранённое после сбоя — предложить восстановить

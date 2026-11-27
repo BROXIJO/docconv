@@ -53,6 +53,22 @@ def fixture() -> Path:
     pix.set_rect(pymupdf.IRect(20, 90, 280, 110), (0, 0, 0))
     p.insert_image(pymupdf.Rect(60, 250, 360, 450), pixmap=pix)
     sh = p.new_shape(); sh.draw_circle((200, 300), 8); sh.finish(fill=(0, 0, 0), color=None); sh.commit()
+    # график с маской-трафаретом /Mask: прозрачный фон не должен стать чёрным
+    g = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 100), False); g.set_rect(g.irect, (0, 0, 0))
+    g.set_rect(pymupdf.IRect(0, 48, 200, 52), (0, 0, 255))
+    gx = p.insert_image(pymupdf.Rect(380, 250, 580, 350), pixmap=g)
+    # 1-битный трафарет 200×100: 1 — закрыто, 0 — краска проходит (полоса посередине — линия графика)
+    rows = [bytes([0 if 48 <= y < 52 else 255]) * 25 for y in range(100)]
+    mx = d.get_new_xref()
+    d.update_object(mx, "<</Type/XObject/Subtype/Image/Width 200/Height 100/ImageMask true/BitsPerComponent 1>>")
+    d.update_stream(mx, b"".join(rows))
+    d.xref_set_key(gx, "Mask", f"{mx} 0 R")
+    # графа на поле листа — текст, повёрнутый на 90°, и шифр в клетке штампа с белой заливкой у подписи
+    p.insert_text((30, 700), "Инв. № подл.", fontsize=9, fontname="A", fontfile=ARIAL, rotate=90)
+    sig = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 20), False); sig.set_rect(sig.irect, (255, 255, 255))
+    p.insert_image(pymupdf.Rect(300, 740, 360, 760), pixmap=sig)
+    sh = p.new_shape(); sh.draw_rect(pymupdf.Rect(280, 730, 560, 770)); sh.finish(fill=(1, 1, 1), color=(0, 0, 0)); sh.commit()
+    p.insert_text((380, 755), "Л-41/25-19-ИОС4.18-ТЧ", fontsize=10, fontname="A", fontfile=ARIAL)
     f = OUT / "export_fixture.pdf"
     d.save(f)
     return f
@@ -108,6 +124,23 @@ def main():
     check("Word: управляющий знак заменён, текст строки на месте",
           not re.search("[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f]", doc) and "внутри строки" in joined)
     check("Word: графика на картинке — поверх неё", "Графика на изображении" in doc)
+    # текст выше графики и картинок (шифр в клетке с белой заливкой не закрыт)
+    zs = {n: int(z) for z, n in re.findall(r'relativeHeight="(\d+)"[^>]*>.*?<wp:docPr id="\d+" name="([^"]+)"', doc)}
+    tz = [int(z) for z, n in re.findall(r'relativeHeight="(\d+)"[^>]*>.*?<wp:docPr id="\d+" name="([^"]+)"', doc) if n.startswith("Текст")]
+    gz = [int(z) for z, n in re.findall(r'relativeHeight="(\d+)"[^>]*>.*?<wp:docPr id="\d+" name="([^"]+)"', doc) if not n.startswith("Текст")]
+    check("Word: текст поверх картинок и графики", tz and gz and min(tz) > max(gz), f"текст {min(tz or [0])}, графика {max(gz or [0])}")
+    check("Word: повёрнутая на 90° графа поля перенесена вертикальным текстом", 'vert="vert270"' in doc and "подл." in joined)
+    from PIL import Image
+    import io as _io
+    z = zipfile.ZipFile(OUT / "fixture.docx")
+    pics = [Image.open(_io.BytesIO(z.read(n))) for n in z.namelist() if n.startswith("word/media/")]
+    masked = [im for im in pics if im.size == (200, 100)]
+    ok = bool(masked) and masked[0].mode == "RGBA" and masked[0].getpixel((5, 5))[3] == 0 and masked[0].getpixel((5, 50))[3] == 255
+    check("Word: картинка с маской /Mask — фон прозрачный, линия видна", ok, masked[0].mode if masked else "нет картинки")
+    xs = zipfile.ZipFile(OUT / "fixture.xlsx")
+    sh1 = xs.read("xl/worksheets/sheet1.xml").decode()
+    drw = "".join(xs.read(n).decode() for n in xs.namelist() if n.startswith("xl/drawings/drawing"))
+    check("Excel: лист вписан в одну страницу, картинки привязаны к ячейкам", 'fitToPage="1"' in sh1 and "twoCellAnchor" in drw and "absoluteAnchor" not in drw)
     sp = ROOT / "out" / "user" / "sp50.pdf"
     if sp.exists():
         run(sp, "sp50")

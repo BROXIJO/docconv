@@ -136,7 +136,35 @@ def ocr_checks():
         check(f"OCR {lang}: слова с диакритикой распознаны", len(hit) >= len(want) - 1, f"{len(hit)}/{len(want)}: {got[:90]}")
 
 
+def noprint_checks():
+    src = OUT / "np_src.pdf"
+    d = pymupdf.open()
+    d.new_page()
+    d.save(src)
+    d.close()
+    eds = [{"id": "a", "type": "text", "rect": [50, 50, 300, 80], "text": "ВСЕГДА", "font": "Arial", "size": 14, "color": "#000000"},
+           {"id": "b", "type": "text", "rect": [50, 100, 300, 130], "text": "ЭКРАН", "font": "Arial", "size": 14, "color": "#c00000", "noprint": True},
+           {"id": "c", "type": "rect", "rect": [50, 150, 200, 200], "stroke": "#ff0000", "width": 2, "fill": None, "noprint": True},
+           {"id": "s", "type": "stamp", "rect": [300, 300, 460, 356], "text": "КОПИЯ", "color": "#7b3fe4", "date": "", "noprint": True},
+           {"id": "r", "type": "rect", "rect": [50, 400, 200, 450], "stroke": "#0000ff", "width": 2, "fill": None}]
+    pg = [{"kind": "pdf", "src": str(src), "index": 0, "w": 595, "h": 842, "edits": eds}]
+    pages.assemble(pg, str(OUT / "np_save.pdf"))
+    pages.assemble(pg, str(OUT / "np_out.pdf"), output=True)
+    a, b = pymupdf.open(OUT / "np_save.pdf"), pymupdf.open(OUT / "np_out.pdf")
+    flags = sorted((x.type[1], bool(x.flags & pymupdf.PDF_ANNOT_IS_PRINT)) for x in a[0].annots())
+    ocg = next(iter(a.get_ocgs().values()), {})
+    asx = a.xref_get_key(a.pdf_catalog(), "OCProperties/D/AS")[1]
+    check("«не печатать»: в сохранённом PDF текст в слое без печати, аннотации без флага печати, обычные — печатаются",
+          "ЭКРАН" in a[0].get_text() and ("Square", False) in flags and ("Stamp", False) in flags and ("Square", True) in flags
+          and ocg.get("on") and "/Print" in asx, f"{flags}; {asx[:60]}")
+    check("«не печатать»: при печати и экспорте таких объектов нет",
+          "ЭКРАН" not in b[0].get_text() and "ВСЕГДА" in b[0].get_text() and [x.type[1] for x in b[0].annots()] == ["Square"])
+    a.close()
+    b.close()
+
+
 def main():
+    noprint_checks()
     lang_checks()
     format_checks()
     ocr_checks()

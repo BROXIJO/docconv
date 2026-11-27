@@ -64,20 +64,45 @@ def apply_layers(doc: pymupdf.Document, state: dict) -> int:
 
 
 # ====================================================================== изображения документа
+def raster_file(path: str, max_side: int = 2400) -> dict:
+    """Картинка из файла, который интерфейс (Chromium) не открывает сам: метафайлы WMF/EMF (подписи и печати
+    из старых программ) рисуются средствами Windows, TIFF читается Pillow. Результат — PNG data URL."""
+    import base64
+    import io
+    from PIL import Image
+    im = Image.open(path)
+    if im.format in ("WMF", "EMF"):
+        w, h = im.size                                   # размер при 72 dpi
+        dpi = max(72, min(600, 72 * max_side / max(1, max(w, h))))
+        im.load(dpi=int(dpi))
+    else:
+        im.seek(0)
+        im.load()
+    if im.mode not in ("RGB", "RGBA"):
+        im = im.convert("RGBA" if "A" in im.mode or im.mode == "P" else "RGB")
+    if max(im.size) > max_side:
+        k = max_side / max(im.size)
+        im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, "PNG")
+    return {"data": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode(), "w": im.width, "h": im.height}
+
+
 def image_data(src: str, index: int, xref: int, max_side: int = 2400) -> dict:
     """Изображение из файла (с прозрачностью) — PNG для окна правки (поворот, кадрирование, замена)."""
+    import io
+    from PIL import Image
+    from .cad import _image_png                          # прозрачность: SMask и маска-трафарет /Mask
     with pymupdf.open(src) as d:
-        pix = pymupdf.Pixmap(d, xref)
-        info = d.extract_image(xref) or {}
-        if info.get("smask"):
-            pix = pymupdf.Pixmap(pix, pymupdf.Pixmap(d, info["smask"]))
-        if pix.colorspace and pix.colorspace.n > 3:
-            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-        if max(pix.width, pix.height) > max_side:
-            k = max(1, math.ceil(max(pix.width, pix.height) / max_side))
-            pix.shrink(int(math.log2(k)) if k > 1 else 0)
-        data = base64.b64encode(pix.tobytes("png")).decode()
-        return {"data": "data:image/png;base64," + data, "w": pix.width, "h": pix.height}
+        png, _size = _image_png(d, xref)
+    im = Image.open(io.BytesIO(png))
+    if max(im.size) > max_side:
+        k = max_side / max(im.size)
+        im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, "PNG")
+        png = buf.getvalue()
+    return {"data": "data:image/png;base64," + base64.b64encode(png).decode(), "w": im.width, "h": im.height}
 
 
 # ====================================================================== масштаб чертежа
@@ -177,6 +202,7 @@ def stamp_preview(text: str, color: str = "", w: float = 160, h: float = 56, dat
 # ====================================================================== применение правок этапа 4
 def apply_extra(page: pymupdf.Page, edits: list[dict], pt, rect, hidden) -> None:
     """Аннотации этапа 4: штампы, выноски, измерения; ветки ответов к заметкам — в edits.apply_edits."""
+    from .edits import mark_noprint
     for e in edits:
         t = e["type"]
         if t not in ("stamp", "callout", "measure") or hidden(e):
@@ -190,6 +216,7 @@ def apply_extra(page: pymupdf.Page, edits: list[dict], pt, rect, hidden) -> None
                 pix = _rotate_pixmap(pix, page.rotation)
             a = page.add_stamp_annot(rect(e["rect"]), stamp=pix)
             a.set_info(title=author, content=e.get("text", ""), subject=L("Штамп"))
+            mark_noprint(a, e)
             a.update()
         elif t == "callout":
             col = _rgb(e.get("color"), (0.9, 0.2, 0.15))
@@ -203,6 +230,7 @@ def apply_extra(page: pymupdf.Page, edits: list[dict], pt, rect, hidden) -> None
                                         border_color=col, fill_color=(1, 1, 1), border_width=1, rotate=page.rotation,
                                         style=f"font-family: Arial; font-size: {size}pt; color: #{''.join(f'{int(c * 255):02x}' for c in col)}")
             a.set_info(title=author, content=e.get("text", ""))
+            mark_noprint(a, e)
             a.update()
         elif t == "measure":
             col = _rgb(e.get("color"), (0.12, 0.42, 1.0))
@@ -218,6 +246,7 @@ def apply_extra(page: pymupdf.Page, edits: list[dict], pt, rect, hidden) -> None
             a.set_border(width=float(e.get("width") or 1))
             a.set_colors(stroke=col, fill=col if e["kind"] != "distance" else None)
             a.set_info(title=author, content=label, subject=L("Измерение"))
+            mark_noprint(a, e)
             a.update(opacity=0.35 if e["kind"] != "distance" else None)
             # подпись значения — отдельной надписью рядом (видна в любой программе)
             xs, ys = [p[0] for p in e["points"]], [p[1] for p in e["points"]]
@@ -230,6 +259,7 @@ def apply_extra(page: pymupdf.Page, edits: list[dict], pt, rect, hidden) -> None
             t_ = page.add_freetext_annot(lr, f"<p>{_esc(label)}</p>", fontsize=fs, richtext=True, fill_color=(1, 1, 1), rotate=page.rotation,
                                          style=f"font-family: Arial; font-size: {fs}pt; color: {hex_}")
             t_.set_info(title=author, content=label, subject=L("Измерение"))
+            mark_noprint(t_, e)
             t_.update()
 
 

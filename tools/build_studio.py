@@ -135,6 +135,10 @@ pikepdf / qpdf          — MPL 2.0 / Apache 2.0
 python-docx, openpyxl   — MIT;  lxml — BSD;  Pillow — HPND;  numpy — BSD
 Tesseract OCR и модели  — Apache License 2.0                   https://github.com/tesseract-ocr
 Vosk и модель vosk-model-small-ru-0.22 — Apache License 2.0      https://alphacephei.com/vosk
+ezdxf                   — MIT                                   https://ezdxf.mozman.at
+LibreDWG (чтение DWG)   — GNU GPL 3.0                           https://www.gnu.org/software/libredwg
+ODA File Converter не входит в программу: при необходимости он скачивается с opendesign.com и
+  устанавливается самим пользователем на условиях Open Design Alliance.
 LibreOffice (полный установщик) — MPL 2.0                       https://www.libreoffice.org
 PyInstaller (загрузчик) — GPL 2.0 с исключением для загрузчика
 """
@@ -151,6 +155,9 @@ def selftest() -> bool:
     if report.exists():
         report.unlink()
     env = {**os.environ, "DOCCONV_ROOT": str(ROOT)}
+    oda = ROOT / "out" / "tools" / "oda" / "ODAFileConverter.exe"     # копия ODA для автотестов (в программу не входит)
+    if oda.exists():
+        env["DOCCONV_ODA"] = str(oda)
     args = [str(STAGE / EXE), f"--test-scenario={report}", "--test-part=all", f"--fake-audio={ROOT / 'out' / 'core' / 'stage4' / 'dict.wav'}"]
     t0 = time.time()
     p = subprocess.Popen(args, env=env)

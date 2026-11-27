@@ -1,0 +1,408 @@
+"""Чертежи AutoCAD: DWG/DXF → страницы PDF (каждый лист — своя страница своего формата) и обратно.
+
+Чтение DWG: ODA File Converter (бесплатный, ставится пользователем с сайта Open Design Alliance —
+надёжно для всех версий DWG), если его нет — LibreDWG (GPL, входит в программу). DXF читает ezdxf.
+Листы (Layout) рисуются ezdxf в PDF через PyMuPDF; если листов нет — пространство модели, вписанное в лист.
+
+Запись: страницы PDF → DXF (каждая страница — лист: линии, заливки, текст, картинки рядом с файлом),
+DXF → DWG — ODA File Converter (LibreDWG пишет DWG ненадёжно: AutoCAD такие файлы часто не открывает).
+"""
+from __future__ import annotations
+
+import glob
+import math
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Callable, Optional
+
+import pymupdf
+
+from ..paths import NO_WINDOW, PROJECT, resource
+from .i18n import t as L
+
+Progress = Optional[Callable[[int, int, str], None]]
+CAD_EXT = {".dwg", ".dxf"}
+PT_MM = 25.4 / 72
+
+
+class NeedOda(RuntimeError):
+    """Для этой операции нужен ODA File Converter (интерфейс предлагает его установить)."""
+    kind = "need_oda"
+
+
+# ====================================================================== внешние программы
+def oda_exe() -> Optional[str]:
+    env = os.environ.get("DOCCONV_ODA")
+    cands = [env] if env else []
+    for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", ""),
+                 os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")):
+        if base:
+            cands += sorted(glob.glob(os.path.join(base, "ODA", "ODAFileConverter*", "ODAFileConverter.exe")), reverse=True)
+    cands.append(str(PROJECT / "out" / "tools" / "oda" / "ODAFileConverter.exe"))        # для разработки и автотестов
+    return next((c for c in cands if c and os.path.isfile(c)), None)
+
+
+def libredwg_dir() -> Optional[Path]:
+    for c in (resource("libredwg"), PROJECT / "third_party" / "libredwg"):
+        if (c / "dwg2dxf.exe").exists():
+            return c
+    return None
+
+
+def status() -> dict:
+    """Что доступно: для интерфейса (подсказки, предложение установить ODA)."""
+    return {"oda": bool(oda_exe()), "libredwg": bool(libredwg_dir())}
+
+
+def _run(args: list, timeout: int = 600, cwd: Optional[str] = None):
+    r = subprocess.run([str(a) for a in args], capture_output=True, timeout=timeout, cwd=cwd, creationflags=NO_WINDOW)
+    return r.returncode, (r.stdout or b"").decode("utf-8", "replace") + (r.stderr or b"").decode("utf-8", "replace")
+
+
+def _oda_convert(src: Path, dst: Path, out_type: str, version: str = "ACAD2018") -> Path:
+    """ODA File Converter работает с папками: копируем файл во временную папку с латинским именем."""
+    exe = oda_exe()
+    if not exe:
+        raise NeedOda(L("Для DWG нужен бесплатный ODA File Converter."))
+    with tempfile.TemporaryDirectory(prefix="docconv_oda_") as tmp:
+        ind, outd = Path(tmp) / "in", Path(tmp) / "out"
+        ind.mkdir()
+        outd.mkdir()
+        name = "drawing" + src.suffix.lower()
+        shutil.copy2(src, ind / name)
+        code, log = _run([exe, ind, outd, version, out_type, "0", "1", "*" + src.suffix.upper()], timeout=900)
+        res = outd / ("drawing." + out_type.lower())
+        if not res.exists():
+            raise RuntimeError(L("ODA File Converter не смог преобразовать файл: {}", (log.strip() or f"код {code}")[:300]))
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(res, dst)
+    return dst
+
+
+def dwg_to_dxf(src: str, dst: str) -> str:
+    s, d = Path(src), Path(dst)
+    if oda_exe():
+        return str(_oda_convert(s, d, "DXF"))
+    lib = libredwg_dir()
+    if not lib:
+        raise NeedOda(L("Для DWG нужен бесплатный ODA File Converter."))
+    with tempfile.TemporaryDirectory(prefix="docconv_dwg_") as tmp:
+        a = Path(tmp) / "in.dwg"                         # LibreDWG — пути латиницей
+        b = Path(tmp) / "out.dxf"
+        shutil.copy2(s, a)
+        code, log = _run([lib / "dwg2dxf.exe", "-y", "-o", b, a], cwd=str(lib))
+        if not b.exists() or b.stat().st_size < 100:
+            raise NeedOda(L("Этот DWG не читается встроенным модулем. Установите бесплатный ODA File Converter."))
+        shutil.copy2(b, d)
+    return str(d)
+
+
+def dxf_to_dwg(src: str, dst: str, version: str = "ACAD2018") -> str:
+    return str(_oda_convert(Path(src), Path(dst), "DWG", version))
+
+
+def convert_cad(src: str, dst: str) -> dict:
+    """DWG ↔ DXF по расширениям."""
+    a, b = Path(src).suffix.lower(), Path(dst).suffix.lower()
+    if a == ".dwg" and b == ".dxf":
+        dwg_to_dxf(src, dst)
+    elif a == ".dxf" and b == ".dwg":
+        dxf_to_dwg(src, dst)
+    else:
+        shutil.copy2(src, dst)
+    return {"path": dst}
+
+
+# ====================================================================== DWG/DXF → PDF
+def _read_dxf(path: str):
+    import ezdxf
+    from ezdxf import recover
+    try:
+        return ezdxf.readfile(path)
+    except Exception:                                    # noqa: BLE001 — повреждённый файл: восстановление
+        doc, _auditor = recover.readfile(path)
+        return doc
+
+
+def _resolve_images(doc, base: Path) -> None:
+    """Пути картинок (IMAGEDEF) — абсолютные: ezdxf ищет их от текущей папки, а не от чертежа."""
+    for idef in doc.objects.query("IMAGEDEF"):
+        f = idef.dxf.get("filename", "")
+        if f and not os.path.isabs(f):
+            cand = (base / f).resolve()
+            if cand.exists():
+                idef.dxf.filename = str(cand)
+
+
+def _has_content(lay) -> bool:
+    return any(e.dxftype() != "VIEWPORT" or e.dxf.get("id", 2) > 1 for e in lay)
+
+
+def cad_to_pdf(src: str, out: str, progress: Progress = None) -> dict:
+    """Листы чертежа → страницы PDF. Возвращает {"pages", "names"} (названия листов станут закладками)."""
+    from ezdxf.addons.drawing import Frontend, RenderContext, config, layout
+    from ezdxf.addons.drawing import pymupdf as mbackend
+    p = Path(src)
+    with tempfile.TemporaryDirectory(prefix="docconv_cad_") as tmp:
+        dxf = str(p) if p.suffix.lower() == ".dxf" else dwg_to_dxf(str(p), str(Path(tmp) / "drawing.dxf"))
+        doc = _read_dxf(dxf)
+    doc.filename = str(p)                                # относительные пути картинок — от папки чертежа
+    _resolve_images(doc, p.parent)
+    cfg = config.Configuration(background_policy=config.BackgroundPolicy.WHITE,
+                               color_policy=config.ColorPolicy.COLOR,
+                               lineweight_policy=config.LineweightPolicy.ABSOLUTE,
+                               min_lineweight=0.1,
+                               image_policy=config.ImagePolicy.DISPLAY)
+    sheets = [lay for lay in doc.layouts if not lay.is_modelspace and _has_content(lay)]
+    sheets.sort(key=lambda lay: lay.dxf_layout.dxf.get("taborder", 0))
+    targets = sheets or [doc.modelspace()]
+    res = pymupdf.open()
+    names = []
+    for k, lay in enumerate(targets):
+        if progress:
+            progress(k, len(targets), L("Листы чертежа"))
+        ctx = RenderContext(doc)
+        ctx.set_current_layout(lay)
+        backend = mbackend.PyMuPdfBackend()
+        Frontend(ctx, backend, config=cfg).draw_layout(lay, finalize=True)
+        if lay.is_modelspace:
+            page = layout.Page(420, 297, layout.Units.mm, margins=layout.Margins.all(10))    # модель — на A3, вписать
+            settings = layout.Settings(fit_page=True)
+        else:
+            page = layout.Page.from_dxf_layout(lay)
+            if page.width < 10 or page.height < 10:
+                page = layout.Page(420, 297, layout.Units.mm)
+            settings = layout.Settings(fit_page=False, scale=1)
+        try:
+            data = backend.get_pdf_bytes(page, settings=settings)
+        except Exception:                                # noqa: BLE001 — лист без размеров бумаги: вписать в A3
+            data = backend.get_pdf_bytes(layout.Page(420, 297, layout.Units.mm, margins=layout.Margins.all(10)),
+                                         settings=layout.Settings(fit_page=True))
+        one = pymupdf.open(stream=data, filetype="pdf")
+        res.insert_pdf(one)
+        one.close()
+        names.append(L("Модель") if lay.is_modelspace else lay.name)
+    res.set_toc([[1, n, i + 1] for i, n in enumerate(names)])
+    res.save(out, garbage=3, deflate=True)
+    res.close()
+    return {"pages": len(names), "names": names}
+
+
+# ====================================================================== PDF → DXF/DWG
+def _hex(c) -> Optional[int]:
+    if c is None:
+        return None
+    r, g, b = (max(0, min(255, int(round(v * 255)))) for v in c[:3])
+    return (r << 16) | (g << 8) | b
+
+
+_caps: dict[str, float] = {}
+
+
+def _cap_ratio(span) -> float:
+    """Высота прописных букв шрифта в долях кегля (Times ≈ 0,66, Arial ≈ 0,72)."""
+    from .edits import font_file
+    try:
+        path = font_file(span["font"], bool(span["flags"] & 16), bool(span["flags"] & 2))[0]
+    except Exception:                                    # noqa: BLE001
+        return 0.7
+    if path not in _caps:
+        try:
+            from fontTools.ttLib import TTFont
+            f = TTFont(path, fontNumber=0, lazy=True)
+            cap = getattr(f["OS/2"], "sCapHeight", 0) or 0.7 * f["head"].unitsPerEm
+            _caps[path] = cap / f["head"].unitsPerEm
+        except Exception:                                # noqa: BLE001
+            _caps[path] = 0.7
+    return _caps[path]
+
+
+def _image_png(doc: pymupdf.Document, xref: int) -> tuple[bytes, tuple[int, int]]:
+    """PNG картинки PDF с прозрачностью (SMask и маска-трафарет /Mask), как при экспорте в Word."""
+    from ..docx_writer import _plain, _stencil_png, pixmap_png
+    pix = pymupdf.Pixmap(doc, xref)
+    smask = doc.xref_get_key(xref, "SMask")
+    stencil = doc.xref_get_key(xref, "Mask")
+    if smask[0] == "xref":
+        mask = pymupdf.Pixmap(doc, int(smask[1].split()[0]))
+        if pix.alpha:
+            pix = pymupdf.Pixmap(pix, 0)
+        if not _plain(pix):
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        pix = pymupdf.Pixmap(pix, mask)
+    elif stencil[0] == "xref":
+        return _stencil_png(doc, pix, int(stencil[1].split()[0])), (pix.width, pix.height)
+    return pixmap_png(pix), (pix.width, pix.height)
+
+
+def pdf_to_cad(src: str, out: str, progress: Progress = None) -> dict:
+    """Каждая страница PDF — лист (Layout) DXF/DWG в мм: линии и кривые — полилинии, заливки — штриховки,
+    текст — однострочный текст шрифтом Arial, картинки — растровые изображения в папке рядом с файлом."""
+    import ezdxf
+    from ezdxf import colors as ezcolors
+    outp = Path(out)
+    fmt = outp.suffix.lower()
+    doc = ezdxf.new("R2018", setup=False, units=4)
+    doc.styles.add("ARIAL", font="arial.ttf")
+    styles: dict[str, str] = {}
+
+    def style_for(span) -> str:
+        from .edits import font_file
+        try:
+            path = font_file(span["font"], bool(span["flags"] & 16), bool(span["flags"] & 2))[0]
+        except Exception:                                # noqa: BLE001
+            return "ARIAL"
+        name = Path(path).stem.upper()
+        if name not in styles:
+            styles[name] = name
+            if name not in doc.styles:
+                doc.styles.add(name, font=Path(path).name)
+        return name
+    src_doc = pymupdf.open(src)
+    img_dir = outp.with_name(outp.stem + "_images")
+    n_img = 0
+    first = None
+    for i, page in enumerate(src_doc):
+        if progress and i % 2 == 0:
+            progress(i, src_doc.page_count, L("Листы чертежа"))
+        W, H = page.rect.width * PT_MM, page.rect.height * PT_MM
+        name = f"{L('Лист')} {i + 1}"
+        lay = doc.layouts.new(name)
+        lay.page_setup(size=(W, H), margins=(0, 0, 0, 0), units="mm")
+        first = first or name
+        m = page.rotation_matrix if page.rotation else pymupdf.Matrix(1, 1)
+
+        def P(x, y, m=m, H=H):
+            q = pymupdf.Point(x, y) * m
+            return (q.x * PT_MM, H - q.y * PT_MM)                 # PDF: y вниз, DXF: y вверх
+
+        for d in page.get_drawings():
+            stroke, fill = _hex(d.get("color")), _hex(d.get("fill"))
+            width = max(0.0, float(d.get("width") or 0) * PT_MM)
+            polys, cur = [], []
+            for it in d["items"]:
+                op = it[0]
+                if op == "l":
+                    a, b = P(*it[1]), P(*it[2])
+                    if cur and math.dist(cur[-1], a) < 1e-6:
+                        cur.append(b)
+                    else:
+                        if len(cur) > 1:
+                            polys.append(cur)
+                        cur = [a, b]
+                elif op == "c":
+                    a, c1, c2, b = (P(*pt) for pt in it[1:5])
+                    seg = [a] + [(((1 - s) ** 3) * a[0] + 3 * ((1 - s) ** 2) * s * c1[0] + 3 * (1 - s) * s * s * c2[0] + s ** 3 * b[0],
+                                  ((1 - s) ** 3) * a[1] + 3 * ((1 - s) ** 2) * s * c1[1] + 3 * (1 - s) * s * s * c2[1] + s ** 3 * b[1])
+                                 for s in (k / 8 for k in range(1, 9))]
+                    if cur and math.dist(cur[-1], seg[0]) < 1e-6:
+                        cur += seg[1:]
+                    else:
+                        if len(cur) > 1:
+                            polys.append(cur)
+                        cur = seg
+                elif op == "re":
+                    r = it[1]
+                    if len(cur) > 1:
+                        polys.append(cur)
+                    cur = []
+                    polys.append([P(r.x0, r.y0), P(r.x1, r.y0), P(r.x1, r.y1), P(r.x0, r.y1), P(r.x0, r.y0)])
+                elif op == "qu":
+                    q = it[1]
+                    if len(cur) > 1:
+                        polys.append(cur)
+                    cur = []
+                    polys.append([P(*q.ul), P(*q.ur), P(*q.lr), P(*q.ll), P(*q.ul)])
+            if len(cur) > 1:
+                polys.append(cur)
+            if d.get("closePath"):
+                polys = [pl + [pl[0]] if math.dist(pl[0], pl[-1]) > 1e-6 else pl for pl in polys]
+            if fill is not None and polys:
+                h = lay.add_hatch(dxfattribs={"layer": "FILL"})
+                h.set_solid_fill(rgb=ezcolors.int2rgb(fill))
+                for pl in polys:
+                    if len(pl) > 2:
+                        h.paths.add_polyline_path(pl, is_closed=True)
+                if d.get("fill_opacity") is not None and d["fill_opacity"] < 1:
+                    h.transparency = 1 - float(d["fill_opacity"])
+            if stroke is not None and d["type"] in ("s", "fs"):
+                for pl in polys:
+                    e = lay.add_lwpolyline(pl, dxfattribs={"layer": "LINES", "const_width": 0})
+                    e.rgb = ezcolors.int2rgb(stroke)
+                    e.dxf.lineweight = max(0, min(211, int(round(width * 100))))
+        for b in page.get_text("dict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE)["blocks"]:
+            if b.get("type") != 0:
+                continue
+            for line in b["lines"]:
+                dx, dy = line["dir"]
+                ang = -math.degrees(math.atan2(dy, dx))
+                for sp in line["spans"]:
+                    txt = sp["text"].replace(chr(0xA0), " ").replace(chr(0xAD), "-")
+                    if not txt.strip():
+                        continue
+                    o = P(*sp["origin"])
+                    hgt = sp["size"] * PT_MM * _cap_ratio(sp)       # высота текста в САПР — высота прописных
+                    e = lay.add_text(txt, height=max(0.5, hgt), rotation=ang + (-page.rotation), dxfattribs={"style": style_for(sp), "layer": "TEXT"})
+                    e.dxf.insert = o
+                    # ширина строки как в PDF (выключка по ширине, другой шрифт на месте отсутствующего)
+                    try:
+                        from .edits import font_file, text_width
+                        nat = text_width(txt, font_file(sp["font"], bool(sp["flags"] & 16), bool(sp["flags"] & 2))[0], sp["size"])
+                        bw = math.hypot(sp["bbox"][2] - sp["bbox"][0], 0) if abs(dy) < 0.01 else math.hypot(*(sp["bbox"][k + 2] - sp["bbox"][k] for k in (0, 1)))
+                        if nat > 1 and abs(dy) < 0.01:
+                            f = bw / nat
+                            if 0.6 < f < 1.6 and abs(f - 1) > 0.01:
+                                e.dxf.width = round(f, 3)
+                    except Exception:                    # noqa: BLE001 — ширина по умолчанию
+                        pass
+                    col = sp.get("color", 0)
+                    if col:
+                        e.rgb = ezcolors.int2rgb(col)
+        for info in page.get_image_info(xrefs=True):
+            bb = pymupdf.Rect(info["bbox"])
+            if bb.is_empty or info.get("xref", 0) <= 0:
+                continue
+            try:
+                png, size = _image_png(src_doc, info["xref"])
+                img_dir.mkdir(parents=True, exist_ok=True)
+                n_img += 1
+                f = img_dir / f"img{n_img:04d}.png"
+                f.write_bytes(png)
+                pix = type("P", (), {"width": size[0], "height": size[1]})
+            except Exception:                            # noqa: BLE001 — нечитаемая картинка: отрисовать область
+                try:
+                    pix = page.get_pixmap(clip=bb, dpi=200)
+                    img_dir.mkdir(parents=True, exist_ok=True)
+                    n_img += 1
+                    f = img_dir / f"img{n_img:04d}.png"
+                    pix.save(str(f))
+                except Exception:                        # noqa: BLE001
+                    continue
+            r = (bb * m).normalize() if page.rotation else bb
+            x0, y1 = r.x0 * PT_MM, H - r.y0 * PT_MM
+            y0 = H - r.y1 * PT_MM
+            idef = doc.add_image_def(filename=os.path.relpath(f, outp.parent), size_in_pixel=(pix.width, pix.height))
+            im = lay.add_image(idef, insert=(x0, y0), size_in_units=(r.width * PT_MM, r.height * PT_MM), rotation=0)
+            im.dxf.flags = im.dxf.flags | im.USE_TRANSPARENCY | im.SHOW_IMAGE   # прозрачный фон PNG — и в AutoCAD
+    src_doc.close()
+    # пустой «Лист1» по умолчанию убираем, первым открывается первый лист документа
+    for name in ("Layout1", "Лист1"):
+        if name in doc.layouts and len(doc.layouts) > 2 and name != first:
+            try:
+                doc.layouts.delete(name)
+            except Exception:                            # noqa: BLE001
+                pass
+    if first:
+        doc.layouts.set_active_layout(first)
+    if fmt == ".dwg":
+        with tempfile.TemporaryDirectory(prefix="docconv_dxf_") as tmp:
+            dxf = Path(tmp) / "drawing.dxf"
+            doc.saveas(dxf)
+            dxf_to_dwg(str(dxf), str(outp))
+    else:
+        doc.saveas(outp)
+    return {"path": str(outp), "sheets": len(doc.layouts) - 1, "images": n_img,
+            "images_dir": str(img_dir) if n_img else None}

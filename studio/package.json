@@ -1,6 +1,6 @@
 {
     "name":  "docconv-studio",
-    "version":  "2.0.2",
+    "version":  "2.0.3",
     "description":  "DocConv Studio — редактор PDF и конвертер в DOCX/XLSX",
     "main":  "main.js",
     "scripts":  {

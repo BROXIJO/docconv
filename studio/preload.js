@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('host', {
   dirDialog: opts => ipcRenderer.invoke('dialog:dir', loc(opts)),
   setTranslator: f => { tr = f; },
   showInFolder: p => ipcRenderer.invoke('shell:show', p),
+  printPages: job => ipcRenderer.invoke('print:pages', job),
+  installOda: () => ipcRenderer.invoke('oda:install'),
   pathFor: file => webUtils.getPathForFile(file),          // путь файла, брошенного из проводника
   info: () => ipcRenderer.invoke('app:info'),
   onCloseRequest: cb => ipcRenderer.on('app-close-request', cb),

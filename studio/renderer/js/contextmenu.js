@@ -1,6 +1,6 @@
 // Контекстное меню (правая кнопка мыши): страницы (миниатюры и просмотр), объекты правки, вкладки.
 // Буфер обмена страниц: копировать / вырезать / вставить — в том числе в другой открытый документ.
-import { paintEdits } from './edits.js';
+import { NOPRINT, paintEdits } from './edits.js';
 import { icon } from './icons.js';
 import { EditCmd, clonePage, insertCmd, moveCmd, editId } from './model.js';
 import { renderPage } from './pdf.js';
@@ -103,6 +103,8 @@ export function pageMenu(app, uid, x, y, extra = []) {
     { label: one ? 'Сохранить страницу в PDF…' : 'Извлечь страницы в PDF…', icon: 'extract', run: () => app.extract() },
     { label: 'Экспорт в Word…', icon: 'word', run: () => app.exportAs('docx', sel) },
     { label: 'Экспорт в Excel…', icon: 'excel', run: () => app.exportAs('xlsx', sel) },
+    { label: 'Экспорт в AutoCAD (DWG)…', icon: 'cad', run: () => app.exportAs('dwg', sel) },
+    { label: one ? 'Печать страницы…' : 'Печать выделенных страниц…', icon: 'print', run: () => app.print(sel.map(p => p.uid)) },
     { label: one ? 'Сохранить как изображение…' : 'Сохранить как изображения…', icon: 'image', run: () => app.exportImages(sel) },
     { label: 'Копировать как изображение', icon: 'image', run: () => copyPageImage(app, page), disabled: !one },
     '-',
@@ -118,6 +120,19 @@ export function pageMenu(app, uid, x, y, extra = []) {
 // ====================================================================== меню объекта правки
 export function objectMenu(app, uid, id, x, y) {
   const ed = app.editor, d = app.active;
+  // правый щелчок по объекту из группы — меню для всей группы
+  const group = ed.multi.size > 1 && ed.sel?.uid === uid && ed.multi.has(id);
+  if (group) return showMenu(x, y, [
+    { title: `Выделено объектов: ${ed.multi.size}` },
+    { label: 'Копировать', icon: 'copy', hot: 'Ctrl+C', run: () => ed.copySelection() },
+    { label: 'Вырезать', icon: 'split', hot: 'Ctrl+X', run: () => ed.copySelection(true) },
+    { label: 'Дублировать', icon: 'copy', hot: 'Ctrl+D', run: () => ed.duplicateSelected() },
+    '-',
+    { label: 'Не печатать и не экспортировать', icon: 'eye-off', run: () => ed.setNoprint(true) },
+    { label: 'Печатать и экспортировать', icon: 'eye', run: () => ed.setNoprint(false) },
+    '-',
+    { label: 'Удалить', icon: 'trash', hot: 'Delete', danger: true, run: () => ed.deleteSelection() },
+  ]);
   ed.select({ uid, id });
   const e = ed.editOf(); if (!e) return;
   const page = ed.pageOf(uid);
@@ -133,10 +148,11 @@ export function objectMenu(app, uid, id, x, y) {
     { title: e.type === 'textedit' ? 'Правка текста' : ed.labelOf(e) },
     editable ? { label: e.type === 'note' ? 'Открыть обсуждение' : 'Изменить текст', icon: 'text-edit', hot: 'Enter', run: () => ed.editObject(uid, e) } : null,
     ['image', 'imgedit'].includes(e.type) ? { label: 'Повернуть, обрезать, заменить…', icon: 'image', run: () => app.editImage() } : null,
-    { label: 'Копировать', icon: 'copy', hot: 'Ctrl+C', run: () => { ed.clip = { ...e }; app.pageClip = null; app.status('Скопировано'); }, disabled: e.type === 'imgedit' },
-    { label: 'Вырезать', icon: 'split', hot: 'Ctrl+X', run: () => { ed.clip = { ...e }; app.pageClip = null; ed.removeSelected(); }, disabled: e.type === 'imgedit' || e.type === 'textedit' },
+    { label: 'Копировать', icon: 'copy', hot: 'Ctrl+C', run: () => ed.copySelection() },
+    { label: 'Вырезать', icon: 'split', hot: 'Ctrl+X', run: () => ed.copySelection(true), disabled: e.type === 'textedit' },
     { label: 'Дублировать', icon: 'copy', hot: 'Ctrl+D', run: () => ed.duplicateSelected(), disabled: ['imgedit', 'textedit'].includes(e.type) },
     '-',
+    NOPRINT.has(e.type) ? { label: e.noprint ? 'Печатать и экспортировать' : 'Не печатать и не экспортировать', icon: e.noprint ? 'eye' : 'eye-off', run: () => ed.setNoprint(!e.noprint) } : null,
     { label: 'На передний план', icon: 'up', run: () => reorder(true), disabled: pos === order.length - 1 },
     { label: 'На задний план', icon: 'down', run: () => reorder(false), disabled: pos === 0 },
     '-',

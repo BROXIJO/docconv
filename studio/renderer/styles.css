@@ -477,6 +477,14 @@ body[data-tool="stamp"] .vpage, body[data-tool="callout"] .vpage, body[data-tool
 .imgedit-canvas { cursor: crosshair; max-width: 100%; box-shadow: var(--shadow); }
 .settings { display: flex; flex-direction: column; gap: 8px; max-height: 66vh; overflow-y: auto; }
 .settings h3, .help h3 { margin: 10px 0 2px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.welcome-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.ed.noprint { opacity: .5; }
+.ed.noprint > * { stroke-dasharray: 4 3; }
+#st-ver { color: var(--faint); font-size: 11px; margin-left: 6px; user-select: text; }
+.merge-list { display: flex; flex-direction: column; gap: 4px; max-height: 46vh; overflow: auto; margin: 8px 0 12px; }
+.merge-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; }
+.merge-n { width: 22px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.merge-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tb-groups { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .ocr-langs { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; }
 .keys { width: 100%; border-collapse: collapse; font-size: 13px; } .keys td { padding: 5px 8px; border-bottom: 1px solid var(--border); } .keys td:first-child { width: 150px; }

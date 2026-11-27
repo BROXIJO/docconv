@@ -72,6 +72,21 @@ _T: dict[str, tuple[str, str, str, str]] = {
     "Сборка страниц": ("Assembling pages", "Montando páginas", "Montando páginas", "Assemblaggio pagine"),
     "Содержание": ("Contents", "Sumário", "Índice", "Sommario"),
     "Изображения страниц": ("Page images", "Imagens das páginas", "Imágenes de páginas", "Immagini delle pagine"),
+    "Листы чертежа": ("Drawing sheets", "Folhas do desenho", "Hojas del dibujo", "Fogli del disegno"),
+    "Лист": ("Sheet", "Folha", "Hoja", "Foglio"),
+    "Модель": ("Model", "Modelo", "Modelo", "Modello"),
+    "Для DWG нужен бесплатный ODA File Converter.": ("DWG needs the free ODA File Converter.", "O DWG requer o ODA File Converter gratuito.",
+                                                    "Para DWG se necesita el ODA File Converter gratuito.", "Per il DWG serve l'ODA File Converter gratuito."),
+    "Этот DWG не читается встроенным модулем. Установите бесплатный ODA File Converter.": (
+        "The built-in module can't read this DWG. Install the free ODA File Converter.",
+        "O módulo interno não lê este DWG. Instale o ODA File Converter gratuito.",
+        "El módulo integrado no puede leer este DWG. Instale el ODA File Converter gratuito.",
+        "Il modulo integrato non legge questo DWG. Installa l'ODA File Converter gratuito."),
+    "ODA File Converter не смог преобразовать файл: {}": ("ODA File Converter could not convert the file: {}",
+        "O ODA File Converter não conseguiu converter o arquivo: {}", "ODA File Converter no pudo convertir el archivo: {}",
+        "ODA File Converter non è riuscito a convertire il file: {}"),
+    "Подготовка к печати": ("Preparing to print", "Preparando a impressão", "Preparando la impresión", "Preparazione della stampa"),
+    "Не печатать": ("Do not print", "Não imprimir", "No imprimir", "Non stampare"),
     "страница": ("page", "pagina", "pagina", "pagina"),
 }
 

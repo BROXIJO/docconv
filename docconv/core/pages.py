@@ -81,6 +81,13 @@ def import_file(path: str, progress: Progress = None) -> dict:
                 np = pdf.new_page(width=w, height=h)
                 np.show_pdf_page(np.rect, one, 0)
             pdf.save(out, garbage=3, deflate=True)
+        elif ext in (".dwg", ".dxf"):                  # чертёж AutoCAD: каждый лист — страница своего формата
+            from .cad import cad_to_pdf
+            if progress:
+                progress(0, 1, L("Листы чертежа"))
+            tmp_out = out.with_suffix(".part.pdf")
+            cad_to_pdf(str(p), str(tmp_out), progress)
+            os.replace(tmp_out, out)
         elif ext in OFFICE_EXT:
             from ..verify import render_to_pdf
             if progress:
@@ -131,11 +138,15 @@ def _font() -> Optional[str]:
 
 def assemble(pages: list[dict], out: str, toc: Optional[list] = None, toc_page: bool = False,
              progress: Progress = None, linearize: bool = False, marks: Optional[dict] = None,
-             sanitize: Optional[dict] = None, title: str = "", layers: Optional[dict] = None) -> dict:
+             sanitize: Optional[dict] = None, title: str = "", layers: Optional[dict] = None,
+             output: bool = False) -> dict:
     """Собирает PDF из ссылок на страницы. Закладки исходных файлов переносятся на новые номера.
     marks — оформление (водяной знак, колонтитулы, номера, Bates; см. marks.py);
     sanitize — удаление скрытых данных: {"metadata", "attachments", "javascript"} (bool)."""
     t0 = time.time()
+    if output:                                        # печать и экспорт: без правок «не печатать»
+        from .edits import noprint
+        pages = [{**p, "edits": [e for e in p["edits"] if not noprint(e)]} if p.get("edits") else p for p in pages]
     total = len(pages)
     # сохранение поверх исходного файла: сначала снимок исходника (он открыт в редакторе и в истории отмены)
     remap = {}
@@ -277,7 +288,7 @@ def export_images(pages: list[dict], out: str, dpi: int = 200, base: str = "ст
     """Страницы со всеми правками — PNG. Одна страница — в файл out, несколько — в папку out."""
     with tempfile.TemporaryDirectory(prefix="docconv_img_", ignore_cleanup_errors=True) as tmp:
         src = str(Path(tmp) / "p.pdf")
-        assemble(pages, src)
+        assemble(pages, src, output=True)
         files = []
         with pymupdf.open(src) as d:
             single = d.page_count == 1 and out.lower().endswith(".png")
@@ -291,6 +302,26 @@ def export_images(pages: list[dict], out: str, dpi: int = 200, base: str = "ст
                 if progress:
                     progress(i + 1, d.page_count, L("Изображения страниц"))
     return {"files": files}
+
+
+def print_pages(pages: list[dict], dpi: int = 200, marks: Optional[dict] = None, progress: Progress = None) -> dict:
+    """Страницы для печати: со всеми правками и оформлением, без объектов «не печатать». Каждая — JPEG
+    во временной папке (крупные листы — с меньшим разрешением, не больше ~40 Мп). Размеры — в мм."""
+    tmp = Path(tempfile.mkdtemp(prefix="docconv_print_"))
+    src = str(tmp / "p.pdf")
+    assemble(pages, src, marks=marks, output=True)
+    items = []
+    with pymupdf.open(src) as d:
+        for i, pg in enumerate(d):
+            w_in, h_in = pg.rect.width / 72, pg.rect.height / 72
+            k = min(dpi, (40e6 / max(1e-6, w_in * h_in)) ** 0.5)
+            f = tmp / f"p{i + 1:05d}.jpg"
+            pg.get_pixmap(dpi=int(k), alpha=False).save(str(f), jpg_quality=92)
+            items.append({"path": str(f), "w": round(pg.rect.width * 25.4 / 72, 2), "h": round(pg.rect.height * 25.4 / 72, 2)})
+            if progress and i % 5 == 0:
+                progress(i + 1, d.page_count, L("Подготовка к печати"))
+    os.remove(src)
+    return {"dir": str(tmp), "pages": items}
 
 
 def preview_marks(page: dict, marks: dict, number: int = 0, total: int = 1, title: str = "", width: int = 600) -> dict:

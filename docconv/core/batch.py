@@ -73,6 +73,10 @@ def optimize(path: str, out: str, dpi: int = 150, quality: int = 75, linearize: 
 def export_file(src: str, out: str, format: str = "docx", stamp_mode: str = "header") -> dict:
     """PDF → DOCX/XLSX с фиксированной версткой (функция исходного конвертера). Записанный файл
     проверяется: если Word/Excel его не откроет — ошибка, а не «готово»."""
+    if format in ("dwg", "dxf"):                     # AutoCAD: каждая страница — лист чертежа
+        from .cad import pdf_to_cad
+        r = pdf_to_cad(src, out)
+        return {**r, "issues": [], "check": {"ok": True, "sheets": r["sheets"]}}
     from ..convert import analyze
     an = analyze(src)
     if format == "docx":
