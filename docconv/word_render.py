@@ -30,14 +30,14 @@ def _automation_pids() -> set[int]:
     r = subprocess.run(["powershell", "-NoProfile", "-Command",
                         "Get-CimInstance Win32_Process -Filter \"Name='WINWORD.EXE'\" | "
                         "Where-Object { $_.CommandLine -like '*/Automation*' } | ForEach-Object { $_.ProcessId }"],
-                       capture_output=True, text=True, creationflags=NO_WINDOW)
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, creationflags=NO_WINDOW)
     return {int(x) for x in r.stdout.split() if x.strip().isdigit()}
 
 
 def word_available() -> bool:
     r = subprocess.run(["powershell", "-NoProfile", "-Command",
                         "if (Test-Path 'HKLM:\\SOFTWARE\\Classes\\Word.Application') { 'yes' }"],
-                       capture_output=True, text=True, creationflags=NO_WINDOW)
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, creationflags=NO_WINDOW)
     return "yes" in r.stdout
 
 
@@ -50,10 +50,10 @@ def render_docx_word(src: Path, dst: Path, timeout: int = 90) -> Path:
         script.write_text(PS.replace("%SRC%", str(s)).replace("%DST%", str(d)), encoding="utf-8-sig")
         try:
             r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
-                               capture_output=True, text=True, timeout=timeout, creationflags=NO_WINDOW)
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, creationflags=NO_WINDOW)
         except subprocess.TimeoutExpired:
             for pid in _automation_pids() - before:   # снимаем только свой зависший экземпляр
-                subprocess.run(["taskkill", "/PID", str(pid), "/F"], capture_output=True, creationflags=NO_WINDOW)
+                subprocess.run(["taskkill", "/PID", str(pid), "/F"], stdin=subprocess.DEVNULL, capture_output=True, creationflags=NO_WINDOW)
             raise RuntimeError("Word не ответил (вероятно, показал диалог: файл повреждён или первый запуск)")
         for _ in range(50):          # Word дописывает PDF асинхронно
             if d.exists() and d.stat().st_size > 0:

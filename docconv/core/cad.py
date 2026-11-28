@@ -58,7 +58,7 @@ def status() -> dict:
 
 
 def _run(args: list, timeout: int = 600, cwd: Optional[str] = None):
-    r = subprocess.run([str(a) for a in args], capture_output=True, timeout=timeout, cwd=cwd, creationflags=NO_WINDOW)
+    r = subprocess.run([str(a) for a in args], stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, cwd=cwd, creationflags=NO_WINDOW)
     return r.returncode, (r.stdout or b"").decode("utf-8", "replace") + (r.stderr or b"").decode("utf-8", "replace")
 
 

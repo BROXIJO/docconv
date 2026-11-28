@@ -39,7 +39,7 @@ def _kill_soffice(profile: Path) -> None:
     ps = (f"Get-CimInstance Win32_Process -Filter \"Name like 'soffice%'\" | "
           f"Where-Object {{ $_.CommandLine -like '*{key}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}")
     try:
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=30, creationflags=NO_WINDOW)
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, creationflags=NO_WINDOW)
     except Exception:                                   # noqa: BLE001 — не удалось — повтор всё равно попробуем
         pass
 
@@ -52,7 +52,7 @@ def _soffice_running(profile: Path) -> bool:
     ps = (f"@(Get-CimInstance Win32_Process -Filter \"Name like 'soffice%'\" | "
           f"Where-Object {{ $_.CommandLine -like '*{key}*' }}).Count")
     try:
-        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=30, creationflags=NO_WINDOW)
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, creationflags=NO_WINDOW)
         return (r.stdout.decode(errors="ignore").strip() or "0") != "0"
     except Exception:                                   # noqa: BLE001 — не знаем — блокировку не трогаем
         return True
@@ -87,7 +87,7 @@ def render_to_pdf(src: Path, out_dir: Path, timeout: int = 180) -> Path:
         def convert(prof: Path):
             cmd = [str(soffice), f"-env:UserInstallation={prof.as_uri()}", "--headless", "--norestore",
                    "--convert-to", "pdf", "--outdir", str(tmp), str(src_tmp)]
-            return subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=NO_WINDOW)
+            return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, creationflags=NO_WINDOW)
         _clear_stale_lock(profile)
         try:
             r = convert(profile)
