@@ -72,6 +72,26 @@ def main():
     check("надписи: сжатие стиля 0,9 подставлено, код \\W.9; исправлен, кавычки — другим шрифтом",
           a.text.startswith("\\W0.9;") and "\\W0.9;" in b.text and "9;." not in b.plain_text() and "{\\fArial" in c.text,
           f"{a.text[:12]!r} {b.text[-10:]!r}")
+    # DXF от LibreDWG: русские буквы кодами U+0412, перепутанные номера видовых экранов листа
+    bs = "\\"
+    d3 = ezdxf.new("R2018")
+    lay3 = d3.layouts.get("Layout1")
+    t3 = lay3.add_mtext(bs + "U+0412" + bs + "U+0435" + bs + "U+0434")
+    d3.blocks.new("FRAME").add_attdef("A", text=bs + "U+041B")
+    ins = lay3.add_blockref("FRAME", (0, 0))
+    ins.add_attrib("A", bs + "U+0418" + bs + "U+041E" + bs + "U+0421")
+    for v in list(lay3.query("VIEWPORT")):
+        lay3.delete_entity(v)
+    content = lay3.add_viewport((100, 100), (180, 120), (0, 0), 120)
+    own = lay3.add_viewport((6, 4.5), (12, 9), (6, 4.5), 9)
+    content.dxf.id, content.dxf.status, content.dxf.flags = 1, 1, 32768
+    own.dxf.id, own.dxf.status, own.dxf.flags = 2, 1, 32800
+    lay3.dxf_layout.dxf.discard("viewport_handle")
+    cad._fix_unicode(d3)
+    cad._fix_viewports(d3)
+    check("LibreDWG: коды U+ стали буквами, экран с планом рисуется",
+          t3.text == "Вед" and ins.attribs[0].dxf.text == "ИОС" and own.dxf.status == 1 and content.dxf.status == 2,
+          f"{t3.text!r} {ins.attribs[0].dxf.text!r} status {own.dxf.status}/{content.dxf.status}")
     # страницы → чертёж
     src = OUT / "export_src.pdf"
     d = pymupdf.open()

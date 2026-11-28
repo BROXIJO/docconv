@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -96,7 +97,14 @@ def dwg_to_dxf(src: str, dst: str) -> str:
         code, log = _run([lib / "dwg2dxf.exe", "-y", "-o", b, a], cwd=str(lib))
         if not b.exists() or b.stat().st_size < 100:
             raise NeedOda(L("Этот DWG не читается встроенным модулем. Установите бесплатный ODA File Converter."))
-        shutil.copy2(b, d)
+        for k in range(5):                               # файл мог ещё держать антивирус — короткая повторная попытка
+            try:
+                shutil.copy2(b, d)
+                break
+            except OSError:
+                if k == 4:
+                    raise
+                time.sleep(0.5)
     return str(d)
 
 
@@ -142,6 +150,81 @@ FORMATS = [(210, 297), (297, 420), (420, 594), (594, 841), (841, 1189), (297, 63
            (420, 891), (420, 1189), (594, 1261), (594, 1682), (841, 1783), (841, 2378), (216, 279), (216, 356), (279, 432)]
 
 
+def _fix_viewports(doc) -> None:
+    """LibreDWG путает номера видовых экранов листа: номер 1 (служебный экран самого листа, его не рисуют)
+    получает экран с содержимым — и план из пространства модели пропадает с листа. Служебный экран
+    помечен флагом 32; если лист не ссылается на него сам (так пишет ODA), номера расставляются по флагу."""
+    for lay in doc.layouts:
+        if lay.is_modelspace or lay.dxf_layout.dxf.get("viewport_handle"):
+            continue
+        vps = list(lay.query("VIEWPORT"))
+        main = [v for v in vps if v.dxf.get("flags", 0) & 32]
+        if len(vps) < 2 or len(main) != 1:
+            continue
+        n = 2
+        for v in vps:
+            if v is main[0]:
+                v.dxf.id = v.dxf.status = 1           # отрисовщик ezdxf выбирает служебный экран по status
+            else:
+                v.dxf.id = n
+                if v.dxf.get("status", 1) > 0:
+                    v.dxf.status = n
+                n += 1
+        try:
+            lay.dxf_layout.dxf.viewport_handle = main[0].dxf.handle
+        except Exception:                                # noqa: BLE001
+            pass
+
+
+def _fix_unicode(doc) -> None:
+    """LibreDWG пишет в DXF русские буквы кодами «U+0412» — AutoCAD их понимает, ezdxf печатает как есть.
+    Коды заменяются самими буквами во всех надписях: листы, блоки, атрибуты вставок, размеры, названия листов."""
+    import re
+    rx = re.compile(r"\\[Uu]\+([0-9A-Fa-f]{4})")
+
+    def dec(t):
+        return rx.sub(lambda m: chr(int(m.group(1), 16)), t) if t and "\\U+" in t.upper() else t
+
+    def fix(e, attr):
+        if e.dxf.hasattr(attr):
+            v = e.dxf.get(attr)
+            if isinstance(v, str):
+                n = dec(v)
+                if n != v:
+                    e.dxf.set(attr, n)
+
+    for lay in list(doc.layouts) + list(doc.blocks):
+        for e in lay:
+            t = e.dxftype()
+            if t == "MTEXT":
+                n = dec(e.text)
+                if n != e.text:
+                    e.text = n
+            elif t in ("TEXT", "ATTDEF", "ATTRIB"):
+                fix(e, "text")
+                if t == "ATTDEF":
+                    fix(e, "prompt")
+            elif t == "DIMENSION":
+                fix(e, "text")
+            elif t == "INSERT":
+                for a in e.attribs:
+                    fix(a, "text")
+            elif t == "MULTILEADER":
+                try:
+                    c = e.context.mtext
+                    if c is not None and c.default_content:
+                        c.default_content = dec(c.default_content)
+                except Exception:                        # noqa: BLE001
+                    pass
+    for lay in doc.layouts:
+        n = dec(lay.name)
+        if n != lay.name:
+            try:
+                doc.layouts.rename(lay.name, n)
+            except Exception:                            # noqa: BLE001
+                pass
+
+
 def _fix_mtext(doc) -> None:
     """Коды многострочного текста без нуля перед точкой (\\W.9; \\H.5x; \\T.8;) — так пишет AutoCAD,
     а ezdxf их не разбирает и печатает «9;» прямо в надписи."""
@@ -181,41 +264,145 @@ def _sheet(lay) -> tuple[float, float, list]:
         return W, H, [(-left, -bottom), (W - left, H - bottom)]
     from ezdxf import bbox
     ents = [e for e in lay if not (e.dxftype() == "VIEWPORT" and e.dxf.get("id", 2) == 1)]
+    # сначала — рамка без видовых экранов: экран с планом бывает больше рамки, а печатают лист по рамке
+    for group in ([e for e in ents if e.dxftype() != "VIEWPORT"], ents):
+        ext = bbox.extents(group, fast=True)
+        if not ext.has_data:
+            continue
+        x0, y0 = ext.extmin.x, ext.extmin.y
+        w, h = ext.size.x, ext.size.y
+        for a, b in FORMATS:
+            for fw, fh in ((a, b), (b, a)):
+                if abs(w - fw) <= max(3, fw * 0.02) and abs(h - fh) <= max(3, fh * 0.02):
+                    cx, cy = x0 + w / 2, y0 + h / 2
+                    return fw, fh, [(cx - fw / 2, cy - fh / 2), (cx + fw / 2, cy + fh / 2)]
     ext = bbox.extents(ents, fast=True)
     if not ext.has_data:
         return 420, 297, None
     x0, y0 = ext.extmin.x, ext.extmin.y
     w, h = ext.size.x, ext.size.y
-    for a, b in FORMATS:
-        for fw, fh in ((a, b), (b, a)):
-            if abs(w - fw) <= max(3, fw * 0.02) and abs(h - fh) <= max(3, fh * 0.02):
-                cx, cy = x0 + w / 2, y0 + h / 2
-                return fw, fh, [(cx - fw / 2, cy - fh / 2), (cx + fw / 2, cy + fh / 2)]
     m = 5
     return w + 2 * m, h + 2 * m, [(x0 - m, y0 - m), (x0 + w + m, y0 + h + m)]
 
 
 def _speed_up_pdf_backend() -> None:
-    """Отрисовщик ezdxf пишет всю страницу в одну фигуру PyMuPDF; Shape.finish каждый раз склеивает
-    накопленный текст содержимого, и на чертежах с десятками тысяч линий время росло квадратично
-    (лист 1438×886 мм — 2 минуты только на это). Каждые 1500 контуров фигура записывается на страницу
-    и начинается новая — содержимое то же, время линейное."""
+    """Быстрая запись контуров для отрисовщика ezdxf. Штатно каждый отрезок и каждая кривая идут в PyMuPDF
+    по одной через объекты Point/Shape: на чертеже с 200 тыс. кривых — минута, а Shape.finish ещё и склеивает
+    весь накопленный текст содержимого (рост квадратичный). Здесь команды PDF собираются строками и пишутся
+    в страницу одним потоком; перед картинкой поток сбрасывается, чтобы порядок рисования сохранился."""
     from ezdxf.addons.drawing import pymupdf as mb
+    from ezdxf.path import Command
     cls = mb.PyMuPdfRenderBackend
-    if getattr(cls, "_dc_fast", False):
+    if getattr(cls, "_dc_fast2", False):
         return
 
-    def wrap(fn):
-        def inner(self, shape, *a, **k):
-            fn(self, shape, *a, **k)
-            self._dc_n = getattr(self, "_dc_n", 0) + 1
-            if self._dc_n % 1500 == 0 and shape is self.content_shape:
-                shape.commit()
-                self.content_shape = self.page.new_shape()
-        return inner
-    cls.finish_line = wrap(cls.finish_line)
-    cls.finish_filling = wrap(cls.finish_filling)
-    cls._dc_fast = True
+    def num(v: float) -> str:
+        t = f"{v:.3f}".rstrip("0").rstrip(".")
+        return "0" if t in ("", "-0") else t
+
+    def ops(self) -> list:
+        o = self.__dict__.get("_dc_ops")
+        if o is None:
+            o = self.__dict__["_dc_ops"] = []
+        return o
+
+    def xy(self, x: float, y: float) -> str:
+        return f"{num(x)} {num(self.page_height_in_pt - y)}"            # PyMuPDF: y вниз, PDF: y вверх
+
+    def path_ops(self, path, close: bool) -> list:
+        out, start = [], path.start
+        sub = start
+        out.append(xy(self, start.x, start.y) + " m")
+        for c in path.commands():
+            e = c.end
+            t = c.type
+            if t == Command.MOVE_TO:
+                if close:
+                    out.append("h")
+                out.append(xy(self, e.x, e.y) + " m")
+                sub = e
+            elif t == Command.LINE_TO:
+                out.append(xy(self, e.x, e.y) + " l")
+            elif t == Command.CURVE4_TO:
+                out.append(f"{xy(self, c.ctrl1.x, c.ctrl1.y)} {xy(self, c.ctrl2.x, c.ctrl2.y)} {xy(self, e.x, e.y)} c")
+            elif t == Command.CURVE3_TO:                                 # квадратичная → кубическая
+                q = c.ctrl
+                c1x, c1y = start.x + (q.x - start.x) * 2 / 3, start.y + (q.y - start.y) * 2 / 3
+                c2x, c2y = e.x + (q.x - e.x) * 2 / 3, e.y + (q.y - e.y) * 2 / 3
+                out.append(f"{xy(self, c1x, c1y)} {xy(self, c2x, c2y)} {xy(self, e.x, e.y)} c")
+            start = e
+        if close:
+            out.append("h")
+        return out
+
+    def stroke(self, body: list, properties) -> None:
+        r, g, b = self.resolve_color(properties.color)
+        w = self.resolve_stroke_width(properties.lineweight)
+        ops(self).append(f"{num(r)} {num(g)} {num(b)} RG {num(w)} w 1 J 1 j\n" + "\n".join(body) + "\nS")
+
+    def fill(self, body: list, properties) -> None:
+        r, g, b = self.resolve_color(properties.color)
+        ops(self).append(f"{num(r)} {num(g)} {num(b)} rg\n" + "\n".join(body) + "\nf*")
+
+    def flush(self) -> None:
+        o = self.__dict__.get("_dc_ops")
+        if not o:
+            return
+        doc = self.page.parent
+        x = doc.get_new_xref()
+        doc.update_object(x, "<<>>")
+        doc.update_stream(x, ("q\n" + "\n".join(o) + "\nQ").encode("latin-1"))
+        t, v = doc.xref_get_key(self.page.xref, "Contents")
+        arr = f"[{v} {x} 0 R]" if t == "xref" else (v[:-1] + f" {x} 0 R]" if t == "array" else f"[{x} 0 R]")
+        doc.xref_set_key(self.page.xref, "Contents", arr)
+        o.clear()
+
+    def draw_point(self, pos, properties):
+        stroke(self, [xy(self, pos.x, pos.y) + " m", xy(self, pos.x, pos.y) + " l"], properties)
+
+    def draw_line(self, start, end, properties):
+        stroke(self, [xy(self, start.x, start.y) + " m", xy(self, end.x, end.y) + " l"], properties)
+
+    def draw_solid_lines(self, lines, properties):
+        body = []
+        for a_, b_ in lines:
+            body += [xy(self, a_.x, a_.y) + " m", xy(self, b_.x, b_.y) + " l"]
+        if body:
+            stroke(self, body, properties)
+
+    def draw_path(self, path, properties):
+        if len(path):
+            stroke(self, path_ops(self, path, False), properties)
+
+    def draw_filled_paths(self, paths, properties):
+        body = []
+        for pth in paths:
+            body += path_ops(self, pth, True)
+        if body:
+            fill(self, body, properties)
+
+    def draw_filled_polygon(self, points, properties):
+        v = points.to_list()
+        if len(v) < 3:
+            return
+        body = [xy(self, v[0][0], v[0][1]) + " m"] + [xy(self, q[0], q[1]) + " l" for q in v[1:]] + ["h"]
+        fill(self, body, properties)
+
+    orig_image, orig_finalize = cls.draw_image, cls.finalize
+
+    def draw_image(self, image_data, properties):
+        flush(self)
+        orig_image(self, image_data, properties)
+
+    def finalize(self):
+        flush(self)
+        orig_finalize(self)
+
+    for name, fn in (("draw_point", draw_point), ("draw_line", draw_line), ("draw_solid_lines", draw_solid_lines),
+                     ("draw_path", draw_path), ("draw_filled_paths", draw_filled_paths),
+                     ("draw_filled_polygon", draw_filled_polygon), ("draw_image", draw_image), ("finalize", finalize)):
+        setattr(cls, name, fn)
+    cls._dc_fast2 = True
 
 
 def _has_content(lay) -> bool:
@@ -228,10 +415,19 @@ def cad_to_pdf(src: str, out: str, progress: Progress = None) -> dict:
     from ezdxf.addons.drawing import pymupdf as mbackend
     _speed_up_pdf_backend()
     p = Path(src)
+    # ход открытия: 0–10 — чтение файла, 10–100 — листы (разбор объектов и запись страницы)
+    say = progress or (lambda *_a: None)
     with tempfile.TemporaryDirectory(prefix="docconv_cad_") as tmp:
-        dxf = str(p) if p.suffix.lower() == ".dxf" else dwg_to_dxf(str(p), str(Path(tmp) / "drawing.dxf"))
+        if p.suffix.lower() == ".dxf":
+            dxf = str(p)
+        else:
+            say(1, 100, L("Чтение чертежа DWG…"))
+            dxf = dwg_to_dxf(str(p), str(Path(tmp) / "drawing.dxf"))
+        say(5, 100, L("Разбор чертежа…"))
         doc = _read_dxf(dxf)
     doc.filename = str(p)                                # относительные пути картинок — от папки чертежа
+    _fix_unicode(doc)
+    _fix_viewports(doc)
     _fix_mtext(doc)
     _resolve_images(doc, p.parent)
     cfg = config.Configuration(background_policy=config.BackgroundPolicy.WHITE,
@@ -244,13 +440,46 @@ def cad_to_pdf(src: str, out: str, progress: Progress = None) -> dict:
     targets = sheets or [doc.modelspace()]
     res = pymupdf.open()
     names = []
+    memo: dict = {}
+
+    def weight(objs, depth=0) -> int:                    # сколько объектов нарисуется: вставки — с содержимым блоков
+        w = 0
+        for e in objs:
+            if e.dxftype() == "INSERT" and depth < 8:
+                name = e.dxf.name
+                if name not in memo:
+                    memo[name] = 1
+                    blk = doc.blocks.get(name)
+                    memo[name] = max(1, weight(blk, depth + 1)) if blk is not None else 1
+                w += memo[name]
+            else:
+                w += 1
+        return w
+    n_msp = weight(doc.modelspace()) if progress else 0
+    span = 90 / len(targets)
     for k, lay in enumerate(targets):
-        if progress:
-            progress(k, len(targets), L("Листы чертежа"))
+        base = 10 + k * span
+        title = L("Модель") if lay.is_modelspace else lay.name
+        label = L("Лист «{}» ({} из {}): объекты", title, k + 1, len(targets))
         ctx = RenderContext(doc)
         ctx.set_current_layout(lay)
         backend = mbackend.PyMuPdfBackend()
-        Frontend(ctx, backend, config=cfg).draw_layout(lay, finalize=True)
+        fe = Frontend(ctx, backend, config=cfg)
+        if progress:                                     # объекты листа и экранов в нём — полоса хода движется
+            vps = sum(1 for v in lay.query("VIEWPORT") if v.dxf.get("status", 0) > 1) if not lay.is_modelspace else 0
+            total = max(1, weight(lay) + vps * n_msp)
+            seen = [0]
+            orig = fe.draw_entity
+
+            def counted(entity, properties, _o=orig):
+                seen[0] += 1
+                if seen[0] % 1000 == 0:
+                    progress(int(base + span * 0.7 * min(1.0, seen[0] / total)), 100, label)
+                return _o(entity, properties)
+            fe.draw_entity = counted
+            progress(int(base), 100, label)
+        fe.draw_layout(lay, finalize=True)
+        say(int(base + span * 0.7), 100, L("Лист «{}» ({} из {}): запись страницы", title, k + 1, len(targets)))
         box = None
         if lay.is_modelspace:
             page = layout.Page(420, 297, layout.Units.mm, margins=layout.Margins.all(10))    # модель — на A3, вписать
