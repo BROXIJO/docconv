@@ -17,6 +17,8 @@ export function h(tag, attrs = {}, ...children) {
 
 // ------------------------------------------------------------------ уведомления
 export function toast(text, kind = 'info', ms = 3600, action = null) {
+  // всё, кроме «готово», — в журнал «Ошибки» вместе с открытым документом
+  if (kind !== 'ok') try { const d = window.__dcDoc?.(); window.host?.errLog?.(`[${{ error: 'ошибка', warn: 'замечание' }[kind] || 'сообщение'}]${d ? ` «${d}»:` : ''} ${text}`); } catch { /* журнал не обязателен */ }
   const box = $('#toasts');
   const ic = { ok: 'check-circle', warn: 'alert', error: 'alert' }[kind] || 'info';
   const el = h('div', { class: `toast ${kind}` }, h('span', { class: 'toast-ic', html: icon(ic, 18) }), h('span', {}, text));

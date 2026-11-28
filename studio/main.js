@@ -82,12 +82,24 @@ class Core {
 const logFile = path.join(process.env.LOCALAPPDATA || app.getPath('temp'), 'docconv', 'studio.log');
 fs.mkdirSync(path.dirname(logFile), { recursive: true });
 function log(s) { try { fs.appendFileSync(logFile, `${new Date().toISOString()} ${s}\n`); } catch {} }
-// журнал ошибок в личной папке «Ошибки» — только при запуске из исходников (не в установленной программе и не в автотестах)
-const ERR_DIR = !PACKED && !TEST_OUT ? path.resolve(__dirname, '..', 'Ошибки') : null;
+// Журнал ошибок и замечаний в личной папке «Ошибки». Из исходников — папка проекта; установленная программа
+// пишет туда, только если на этом компьютере есть файл %LOCALAPPDATA%\docconv\errors-dir.txt с путём к папке
+// (в установщик и в git он не входит). В автотестах журнал не ведётся.
+function errDir() {
+  if (TEST_OUT) return null;
+  if (!PACKED) return path.resolve(__dirname, '..', 'Ошибки');
+  try { const d = fs.readFileSync(path.join(path.dirname(logFile), 'errors-dir.txt'), 'utf8').trim(); return d || null; } catch { return null; }
+}
+const ERR_DIR = errDir();
+let lastErr = '', lastErrAt = 0;
 function errLog(s) {
   if (!ERR_DIR) return;
+  const now = Date.now();
+  if (s === lastErr && now - lastErrAt < 5000) return;          // одно и то же подряд — один раз
+  lastErr = s; lastErrAt = now;
   try { fs.mkdirSync(ERR_DIR, { recursive: true }); fs.appendFileSync(path.join(ERR_DIR, 'журнал.log'), `${new Date().toLocaleString('ru')}  ${s}\n`); } catch {}
 }
+ipcMain.on('err:log', (_e, s) => errLog(String(s).slice(0, 4000)));
 process.on('uncaughtException', e => { log('[main] ' + e.stack); errLog('[основной процесс] ' + e.stack); });
 function broadcast(ch, msg) { for (const w of BrowserWindow.getAllWindows()) w.webContents.send(ch, msg); }
 
@@ -149,6 +161,7 @@ function createWindow() {
     const { level, message, sourceId, lineNumber } = e;
     if (TEST_OUT) try { fs.appendFileSync(TEST_OUT.replace(/\.json$/i, '') + '.console.log', `${new Date().toISOString().slice(11, 19)} ${message}\n`); } catch {}   // ход автотеста
     if (level === 'error' || level === 3) { errors.push(`${message} (${sourceId}:${lineNumber})`); log('[ui] ' + message); errLog(`[интерфейс] ${message} (${sourceId}:${lineNumber})`); }
+    else if (level === 'warning' || level === 2) errLog(`[предупреждение] ${message}`);      // pdf.js: шрифты, повреждённые части файла
   });
   win.webContents.on('render-process-gone', (_e, d) => { errors.push('renderer gone: ' + d.reason); log('renderer gone ' + d.reason); errLog('[интерфейс] процесс завершился: ' + d.reason); });
   win.on('close', e => {

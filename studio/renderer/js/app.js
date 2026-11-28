@@ -25,6 +25,7 @@ class App {
   constructor() {
     this.docs = [];
     this.active = null;
+    window.__dcDoc = () => this.active?.sourceName || this.active?.title || '';   // имя документа для журнала замечаний
     this.buildShell();
     this.thumbs = new ThumbPanel($('#thumbs-scroll'), this);
     this.viewer = new Viewer($('#viewer'), this);

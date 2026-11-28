@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('host', {
   onCloseRequest: cb => ipcRenderer.on('app-close-request', cb),
   closeConfirmed: () => ipcRenderer.invoke('app:close-confirmed'),
   docUrl: p => 'docfile://f/' + encodeURIComponent(p),
+  errLog: s => ipcRenderer.send('err:log', s),           // замечание — в личный журнал «Ошибки» (если он ведётся)
   test: {
     mouse: events => ipcRenderer.invoke('test:mouse', events),
     shot: name => ipcRenderer.invoke('test:shot', name),
