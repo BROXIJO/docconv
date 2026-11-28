@@ -1,10 +1,13 @@
 // Просмотр страниц: непрерывная вертикальная прокрутка, виртуализация, плавный масштаб.
 import { rotMatrix } from './edits.js';
-import { cached, layerKey, pause, renderPage, resume } from './pdf.js';
+import { cached, layerKey, pause, renderPage, renderRegion, renderState, resume } from './pdf.js';
 import { fitBox } from './thumbs.js';
 import { h } from './ui.js';
 
 const GAP = 18, PAD = 24, PT = 96 / 72;          // 100 % = натуральный размер листа
+// Изображение всего листа — не больше MAX_SIDE точек по длинной стороне. Сильнее увеличенный лист
+// (чертёж A0 на 400 % — это 18000 точек) дорисовывается чётко только в видимой части (слой .vdetail).
+const MAX_SIDE = 4096;
 
 export class Viewer {
   constructor(el, app) {
@@ -142,8 +145,9 @@ export class Viewer {
   nodeFor(page) {
     let n = this.nodes.get(page.uid);
     if (n) return n;
-    n = this.pool.pop() || h('div', { class: 'vpage' }, h('canvas'));
-    n.dataset.uid = page.uid; n._key = null; n._painted = null; n._ovKey = null;
+    n = this.pool.pop() || h('div', { class: 'vpage' }, h('canvas'), h('canvas', { class: 'vdetail' }));
+    n.dataset.uid = page.uid; n._key = null; n._painted = null; n._ovKey = null; n._det = null; n._detWant = null;
+    n.children[1].style.display = 'none';
     this.inner.append(n);
     this.nodes.set(page.uid, n);
     return n;
@@ -153,13 +157,17 @@ export class Viewer {
     this.nodes.delete(uid); n.remove(); if (this.pool.length < 30) this.pool.push(n);
   }
   paint(n, page, o, i) {
-    const key = `${page.kind}|${page.src || ''}|${page.index ?? ''}|${page.rotate}|${page.title || ''}|${o.w}|${layerKey(page.src)}`;
+    const dpr = window.devicePixelRatio || 1;
+    const k = Math.min(1, MAX_SIDE / (Math.max(o.w, o.h) * dpr));         // < 1 — лист крупнее предела
+    const bw = Math.round(o.w * k);
+    this.detail(n, page, o, k < 1);
+    const key = `${page.kind}|${page.src || ''}|${page.index ?? ''}|${page.rotate}|${page.title || ''}|${bw}|${layerKey(page.src)}`;
     if (n._key === key) return;
     const canvas = n.firstChild;
-    const dpr = window.devicePixelRatio || 1;
     const draw = (bmp, final) => {
       if (n.dataset.uid !== page.uid) return;
-      if (canvas.width !== Math.round(o.w * dpr)) { canvas.width = Math.round(o.w * dpr); canvas.height = Math.round(o.h * dpr); }
+      // холст — по размеру изображения (растягивается стилем на весь лист)
+      if (canvas.width !== bmp.width || canvas.height !== bmp.height) { canvas.width = bmp.width; canvas.height = bmp.height; }
       canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
       if (final) n._key = key;
     };
@@ -171,12 +179,52 @@ export class Viewer {
       if (thumb) draw(thumb, false); else { canvas.width = 1; canvas.height = 1; }
       n._painted = page.uid;
     }
-    const hit = cached(page, o.w);
+    const hit = cached(page, bw);
     if (hit) return draw(hit, true);
     const uid = page.uid;
-    renderPage(page, o.w, 20 - Math.abs(i - this.findIndex(this.el.scrollTop)) / 100,
+    renderPage(page, bw, 20 - Math.abs(i - this.findIndex(this.el.scrollTop)) / 100,
       () => this.nodes.get(uid) !== n || n.dataset.uid !== uid)
       .then(b => draw(b, true)).catch(e => { if (!e.cancelled) console.warn('page', e.message); });
+  }
+  /** Чёткая видимая часть крупно увеличенного листа: рисуется с запасом вокруг окна; пока идёт масштаб,
+   *  прежняя часть растягивается вместе с листом, новая — после остановки. */
+  detail(n, page, o, need) {
+    const det = n.children[1];
+    if (!need || page.kind !== 'pdf') { if (n._det || n._detWant) { n._det = null; n._detWant = null; det.style.display = 'none'; } return; }
+    const pageKey = `${page.src}|${page.index}|${page.rotate}|${layerKey(page.src)}`;
+    const d0 = n._det;
+    if (d0 && d0.pageKey !== pageKey) { n._det = null; det.style.display = 'none'; }
+    else if (d0 && d0.ow !== o.w) {                               // масштаб сменился: растянуть прежнюю часть
+      const f = o.w / d0.ow;
+      Object.assign(det.style, { left: `${d0.r.x * f}px`, top: `${d0.r.y * f}px`, width: `${d0.r.w * f}px`, height: `${d0.r.h * f}px` });
+    }
+    if (renderState.paused) return;                              // идёт прокрутка/масштаб — после остановки
+    const innerW = parseFloat(this.inner.style.width) || this.el.clientWidth;
+    const px = Math.round((innerW - o.rowW) / 2) + o.x, py = o.y;
+    const vw = this.el.clientWidth, vh = this.el.clientHeight;
+    const vx0 = Math.max(0, this.el.scrollLeft - px), vy0 = Math.max(0, this.el.scrollTop - py);
+    const vx1 = Math.min(o.w, this.el.scrollLeft + vw - px), vy1 = Math.min(o.h, this.el.scrollTop + vh - py);
+    if (vx1 <= vx0 || vy1 <= vy0) return;
+    const d = n._det;
+    if (d && d.ow === o.w && d.r.x <= vx0 && d.r.y <= vy0 && d.r.x + d.r.w >= vx1 && d.r.y + d.r.h >= vy1) return;
+    const G = 64, mx = vw * 0.35, my = vh * 0.35;                // запас вокруг окна; шаг 64 — повторные попадания в кэш
+    const x0 = Math.max(0, Math.floor((vx0 - mx) / G) * G), y0 = Math.max(0, Math.floor((vy0 - my) / G) * G);
+    const x1 = Math.min(o.w, Math.ceil((vx1 + mx) / G) * G), y1 = Math.min(o.h, Math.ceil((vy1 + my) / G) * G);
+    const r = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    const want = `${pageKey}|${o.w}|${r.x},${r.y},${r.w},${r.h}`;
+    if (n._detWant === want) return;
+    n._detWant = want;
+    const uid = page.uid;
+    renderRegion(page, o.w, r, 60, () => n.dataset.uid !== uid || n._detWant !== want)
+      .then(bmp => {
+        if (n.dataset.uid !== uid || n._detWant !== want) return;
+        if (det.width !== bmp.width || det.height !== bmp.height) { det.width = bmp.width; det.height = bmp.height; }
+        det.getContext('2d').drawImage(bmp, 0, 0);
+        Object.assign(det.style, { display: 'block', left: `${r.x}px`, top: `${r.y}px`, width: `${r.w}px`, height: `${r.h}px` });
+        n._det = { pageKey, ow: o.w, r };
+        this.app.onDetail?.(page.uid, r);
+      })
+      .catch(e => { if (n._detWant === want) n._detWant = null; if (!e.cancelled) console.warn('detail', e.message); });
   }
   /** Перерисовать слои правок видимых страниц (без перерисовки самих страниц). */
   refreshOverlays() {

@@ -30,6 +30,74 @@ def mm(p):
     return (round(p.rect.width * 25.4 / 72), round(p.rect.height * 25.4 / 72))
 
 
+def editable_checks(src: Path, heavy: bool = False):
+    """Лист из чертежа — обычный PDF: надписи настоящим текстом (на своих местах), правка строки, новые
+    детали и замазка сохраняются; обводки объединены (лист лёгкий для просмотра)."""
+    import re
+    import time
+    from docconv.core import edits as E
+    from docconv.core import pages as P
+    tag = "4.dwg" if heavy else "DXF"
+    pdf = src
+    if src.suffix.lower() != ".pdf":
+        pdf = OUT / f"{src.stem}_edit_src.pdf"
+        keep = cad.oda_exe
+        cad.oda_exe = lambda: None                           # как у пользователя без ODA
+        t0 = time.time()
+        try:
+            cad.cad_to_pdf(str(src), str(pdf))
+        finally:
+            cad.oda_exe = keep
+        secs = time.time() - t0
+        check(f"{tag}: открытие (DWG → лист PDF) быстрее 30 с", secs < 30, f"{secs:.1f} с")
+    d = pymupdf.open(pdf)
+    page = d[0]
+    words = page.get_text().replace("\xa0", " ").replace("\xad", "-")     # пробел/дефис шрифта читаются как неразрывные — как везде в ядре
+    stream = b"".join(d.xref_stream(x) or b"" for x in page.get_contents())
+    segs = len(re.findall(rb" [ml]\n", stream))
+    strokes = len(re.findall(rb"\nS\b", stream))
+    fonts = [f[3] for f in page.get_fonts()]
+    t0 = time.time()
+    page.get_pixmap(dpi=150)
+    draw_s = time.time() - t0
+    d.close()
+    if heavy:
+        check(f"{tag}: надписи — текст PDF (штамп, экспликация), шрифты чертежа встроены",
+              "Л-41/25-19" in words and "Экспликация" in words and any("GOST" in f for f in fonts),
+              f"{len(words)} знаков, шрифты {sorted(set(fonts))[:4]}")
+        check(f"{tag}: обводки объединены, лист рисуется быстро", strokes * 20 < segs and draw_s < 2.5,
+              f"{segs} отрезков, {strokes} обводок, отрисовка 150 dpi {draw_s:.2f} с")
+    else:
+        check(f"{tag}: надписи листа и плана в видовом экране — текст PDF", "Лист 1" in words and "Помещение 101" in words, words[:80])
+    # правка: строка текста заменена, добавлены прямоугольник и замазка — всё в сохранённом файле
+    o = E.page_objects(str(pdf), 0)
+    want = "Отопление" if heavy else "Лист 1"
+    sp = next((s for s in o["spans"] if want in s["text"]), None)
+    check(f"{tag}: строку можно выбрать инструментом правки текста", sp is not None, sp and sp["text"])
+    if not sp:
+        return
+    new = sp["text"] + " (изм.)"
+    edits = [
+        {"id": "te", "type": "textedit", "span": o["spans"].index(sp), "rect": sp["bbox"], "origin": sp["origin"], "text": new,
+         "orig": sp["text"], "font": sp["font"], "size": sp["size"], "orig_size": sp["size"], "color": sp["color"],
+         "bold": sp["bold"], "italic": sp["italic"]},
+        {"id": "r", "type": "rect", "rect": [40, 40, 140, 90], "stroke": "#d00000", "fill": None, "width": 1.5, "opacity": 1},
+        {"id": "w", "type": "whiteout", "rect": [200, 40, 260, 90], "fill": "#ffffff"},
+    ]
+    out = OUT / f"{src.stem}_edited.pdf"
+    P.assemble([{"kind": "pdf", "src": str(pdf), "index": 0, "rotate": 0, "edits": edits}], str(out))
+    o2 = E.page_objects(str(out), 0)
+    texts = [s["text"] for s in o2["spans"]]
+    moved = [s for s in o2["spans"] if s["text"] == new]
+    d2 = pymupdf.open(out)
+    annots = [a.type[1] for a in d2[0].annots()]
+    d2.close()
+    ok = bool(moved) and sp["text"] not in texts and abs(moved[0]["origin"][1] - sp["origin"][1]) < 0.5
+    check(f"{tag}: правка строки сохранена на том же месте, старой строки нет", ok,
+          f"{new!r} → {moved[0]['origin'] if moved else 'нет'} (было {sp['origin']})")
+    check(f"{tag}: новые детали (прямоугольник, замазка) сохранены", "Square" in annots, annots)
+
+
 def main():
     import make_dwg
     dxf = make_dwg.make(OUT / "plan.dxf")
@@ -50,6 +118,10 @@ def main():
               r["names"] == ["Лист1", "Лист2"] and sizes == [(420, 297), (210, 297)] and [t[1] for t in d.get_toc()] == ["Лист1", "Лист2"]
               and all(k > 50 for k in ink), f"{sizes}; заполнено {ink}")
         d.close()
+    editable_checks(OUT / "check_dxf.pdf")
+    real = ROOT / "out" / "user" / "dwg3" / "4.dwg"          # чертёж пользователя (A0, план в видовом экране) — если есть
+    if real.exists():
+        editable_checks(real, heavy=True)
     if dwg.exists() and st["libredwg"]:                     # без ODA — встроенный LibreDWG
         keep = cad.oda_exe
         cad.oda_exe = lambda: None

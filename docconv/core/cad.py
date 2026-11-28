@@ -297,7 +297,7 @@ def _speed_up_pdf_backend() -> None:
         return
 
     def num(v: float) -> str:
-        t = f"{v:.3f}".rstrip("0").rstrip(".")
+        t = f"{v:.2f}".rstrip("0").rstrip(".")
         return "0" if t in ("", "-0") else t
 
     def ops(self) -> list:
@@ -306,8 +306,8 @@ def _speed_up_pdf_backend() -> None:
             o = self.__dict__["_dc_ops"] = []
         return o
 
-    def xy(self, x: float, y: float) -> str:
-        return f"{num(x)} {num(self.page_height_in_pt - y)}"            # PyMuPDF: y вниз, PDF: y вверх
+    def xy(self, x: float, y: float) -> str:                       # целые сотые доли пункта (как у AutoCAD)
+        return f"{round(x * 100)} {round((self.page_height_in_pt - y) * 100)}"    # PyMuPDF: y вниз, PDF: y вверх
 
     def path_ops(self, path, close: bool) -> list:
         out, start = [], path.start
@@ -335,19 +335,45 @@ def _speed_up_pdf_backend() -> None:
             out.append("h")
         return out
 
+    # Обводки одного цвета и толщины, идущие подряд, — один контур и одна команда S (до 600 частей):
+    # просмотрщику это в десятки раз меньше работы, чем отдельный контур на каждый отрезок.
+    # Заливки не объединяются (чёт-нечет внутри одной заливки изменил бы рисунок), перед ними обводка закрывается.
+    def end_stroke(self) -> None:
+        body = self.__dict__.get("_dc_body")
+        if body:
+            ops(self).append("\n".join(body) + "\nS")
+            body.clear()
+            self.__dict__["_dc_parts"] = 0
+
     def stroke(self, body: list, properties) -> None:
         r, g, b = self.resolve_color(properties.color)
         w = self.resolve_stroke_width(properties.lineweight)
-        ops(self).append(f"{num(r)} {num(g)} {num(b)} RG {num(w)} w 1 J 1 j\n" + "\n".join(body) + "\nS")
+        st = (num(r), num(g), num(b), str(max(1, round(w * 100))))
+        d = self.__dict__
+        if d.get("_dc_cur") != st or d.get("_dc_parts", 0) >= 600:
+            end_stroke(self)
+            if d.get("_dc_cur") != st:
+                ops(self).append(f"{st[0]} {st[1]} {st[2]} RG {st[3]} w")
+                d["_dc_cur"] = st
+        d.setdefault("_dc_body", []).extend(body)
+        d["_dc_parts"] = d.get("_dc_parts", 0) + 1
 
     def fill(self, body: list, properties) -> None:
+        end_stroke(self)
         r, g, b = self.resolve_color(properties.color)
-        ops(self).append(f"{num(r)} {num(g)} {num(b)} rg\n" + "\n".join(body) + "\nf*")
+        c = f"{num(r)} {num(g)} {num(b)}"
+        if self.__dict__.get("_dc_fill") != c:
+            ops(self).append(c + " rg")
+            self.__dict__["_dc_fill"] = c
+        ops(self).append("\n".join(body) + "\nf*")
 
     def flush(self) -> None:
+        end_stroke(self)
         o = self.__dict__.get("_dc_ops")
         if not o:
             return
+        self.__dict__["_dc_cur"] = self.__dict__["_dc_fill"] = None   # состояние графики после Q сброшено
+        o.insert(0, "1 J 1 j 0.01 0 0 0.01 0 0 cm")
         doc = self.page.parent
         x = doc.get_new_xref()
         doc.update_object(x, "<<>>")
@@ -405,6 +431,143 @@ def _speed_up_pdf_backend() -> None:
     cls._dc_fast2 = True
 
 
+def _text_as_text() -> None:
+    """Надписи чертежа — настоящим текстом PDF (шрифт чертежа встраивается), а не контурами букв:
+    текст можно искать, выделять и править инструментами программы, а страница рисуется в разы быстрее
+    (контуры букв — сотни тысяч кривых). Отрисовщик ezdxf передаёт строку, матрицу (поворот, сжатие,
+    наклон, положение) и высоту прописных — их же использует запись. Подпись запоминается вместе с матрицей
+    видового экрана; то, что вне экрана, не попадает на лист. Однолинейные шрифты (SHX) и строки, шрифт
+    которых не найден, рисуются как прежде — линиями."""
+    from ezdxf.addons.drawing import pipeline as pl
+    from ezdxf.addons.drawing import recorder
+    from ezdxf.addons.drawing.pipeline import prepare_string_for_rendering
+    from ezdxf.fonts import fonts
+    from ezdxf.math import Vec2
+    cls = pl.RenderPipeline2d
+    if getattr(cls, "_dc_text", False):
+        return
+    orig_text = cls.draw_text
+    orig_transform = recorder.Player.transform
+
+    def player_transform(self, m):                       # матрица «лист → страница» для записи надписей
+        recorder.Player._dc_last_m = m
+        return orig_transform(self, m)
+
+    def draw_text(self, text, transform, properties, cap_height, dxftype="TEXT"):
+        sink = getattr(self, "_dc_texts", None)
+        if sink is None or not text.strip():
+            return orig_text(self, text, transform, properties, cap_height, dxftype)
+        try:
+            face = properties.font or self.default_font_face
+            font = self.text_engine.get_font(face)
+            gc = font.glyph_cache
+            if font.font_render_type != fonts.FontRenderType.OUTLINE or not hasattr(gc, "font"):
+                return orig_text(self, text, transform, properties, cap_height, dxftype)
+            path = str(fonts.font_manager._font_cache.get(font.name, fonts.font_manager.fallback_font_name()).file_path)
+            m = transform
+            portal = self.clipping_portal
+            if portal.is_active:                         # надпись в видовом экране: в координаты листа и по рамке экрана
+                p0 = Vec2(transform.transform((0, 0, 0)))
+                if portal.clip_point(p0) is None:
+                    return
+                for st in portal._stages[::-1]:
+                    if st.transform is not None:
+                        m = m @ st.transform
+            k = cap_height / gc.font_measurements.cap_height
+            sink.append((prepare_string_for_rendering(text, dxftype), m, path, k * gc.font["head"].unitsPerEm,
+                         -gc.font_measurements.baseline * k, self.get_backend_properties(properties).color))
+        except Exception:                                # noqa: BLE001 — что-то необычное: как прежде, линиями
+            return orig_text(self, text, transform, properties, cap_height, dxftype)
+
+    cls.draw_text = draw_text
+    recorder.Player.transform = player_transform
+    cls._dc_text = True
+
+
+_FONTS: dict = {}
+TEXT_K = 10
+
+
+def _font(path: str):
+    f = _FONTS.get(path)
+    if f is None:
+        try:
+            f = pymupdf.Font(fontfile=path)
+        except Exception:                                # noqa: BLE001
+            f = pymupdf.Font("helv")
+        _FONTS[path] = f
+    return f
+
+
+def _write_texts(page: pymupdf.Page, texts: list, m) -> int:
+    """Надписи (из _text_as_text) → текст на странице. Строки с одинаковым поворотом, сжатием и цветом
+    пишутся одним блоком: позиция пересчитывается в «неповёрнутую» систему, общий поворот — одной матрицей."""
+    if not texts:
+        return 0
+    fallback = r"C:\Windows\Fonts\arial.ttf" if os.path.exists(r"C:\Windows\Fonts\arial.ttf") else ""
+    groups: dict = {}
+    for text, tm, path, size, base, color in texts:
+        full = tm @ m
+        o = full.transform((0, base, 0))
+        px = full.transform_direction((size, 0, 0))
+        py = full.transform_direction((0, size, 0))
+        fs = math.hypot(py.x, py.y)
+        if fs < 0.3:                                     # меньше 0,3 pt — не читается и не нужен
+            continue
+        a, b, c, d = px.x / fs, px.y / fs, -py.x / fs, -py.y / fs
+        key = (round(a, 4), round(b, 4), round(c, 4), round(d, 4), color)
+        groups.setdefault(key, []).append((text, o, path, fs))
+    n = 0
+    for (a, b, c, d, color), items in groups.items():
+        # кегль ×10 в уменьшенной в 10 раз системе (как пишет AutoCAD): просмотрщик (pdf.js/Chrome) рисует буквы
+        # крупным кеглем и уменьшает — без подгонки к пикселям, из-за которой мелкий текст шёл с «дырками» внутри слов
+        mat = pymupdf.Matrix(a / TEXT_K, b / TEXT_K, c / TEXT_K, d / TEXT_K, 0, 0)
+        if abs(mat.a * mat.d - mat.b * mat.c) < 1e-9:
+            continue
+        inv = ~mat
+        tw = pymupdf.TextWriter(page.rect)
+        for text, o, path, fs in items:
+            pos = pymupdf.Point(o.x, o.y) * inv
+            font = _font(path)
+            run, run_font = "", None
+            for ch in text:                              # знаков нет в шрифте чертежа — Arial
+                f = font if (font.has_glyph(ord(ch)) or ch == " " or not fallback) else _font(fallback)
+                if f is not run_font and run:
+                    pos = tw.append(pos, run, font=run_font, fontsize=fs * TEXT_K)[1]
+                    run = ""
+                run_font = f
+                run += ch
+            if run:
+                tw.append(pos, run, font=run_font, fontsize=fs * TEXT_K)
+            n += 1
+        col = color.lstrip("#")
+        rgb = tuple(int(col[i:i + 2], 16) / 255 for i in (0, 2, 4)) if len(col) >= 6 else (0, 0, 0)
+        tw.write_text(page, color=rgb, morph=(pymupdf.Point(0, 0), mat))
+    return n
+
+
+def _fix_tounicode(doc: pymupdf.Document) -> None:
+    """Пробел и дефис в шрифтах (Arial, GOST) делят глиф с неразрывным пробелом и мягким переносом;
+    таблица ToUnicode, построенная MuPDF, выбирает вторые — «Л-41» при поиске и правке читалось бы как
+    «Л­41». Возвращаются обычные знаки (как edits.finalize_fonts для шрифтов правок)."""
+    import re
+    done = set()
+    for page in doc:
+        for f in page.get_fonts():
+            if f[2] != "Type0" or f[0] in done:
+                continue
+            done.add(f[0])
+            k, v = doc.xref_get_key(f[0], "ToUnicode")
+            if k != "xref":
+                continue
+            tu = int(v.split()[0])
+            t = doc.xref_stream(tu).decode("latin-1")
+            t2 = re.sub(r"(?im)<00a0>", "<0020>", t)
+            t2 = re.sub(r"(?im)<(00ad|2010)>", "<002d>", t2)          # GOST: дефис — глиф «‐» (U+2010)
+            if t2 != t:
+                doc.update_stream(tu, t2.encode("latin-1"))
+
+
 def _has_content(lay) -> bool:
     return any(e.dxftype() != "VIEWPORT" or e.dxf.get("id", 2) > 1 for e in lay)
 
@@ -414,6 +577,13 @@ def cad_to_pdf(src: str, out: str, progress: Progress = None) -> dict:
     from ezdxf.addons.drawing import Frontend, RenderContext, config, layout
     from ezdxf.addons.drawing import pymupdf as mbackend
     _speed_up_pdf_backend()
+    _text_as_text()
+    # вставки блоков рисуются через копии объектов; xdata/appdata (у чертежей из Revit — у каждой линии)
+    # для рисования не нужны, а их глубокое копирование занимало половину времени
+    from ezdxf.entities import copy as ecopy
+    ecopy.default_copy.settings = ecopy.CopySettings(copy_extension_dict=False, copy_xdata=False, copy_appdata=False,
+                                                     copy_proxy_graphic=False, set_source_of_copy=False)
+    from ezdxf.addons.drawing import recorder
     p = Path(src)
     # ход открытия: 0–10 — чтение файла, 10–100 — листы (разбор объектов и запись страницы)
     say = progress or (lambda *_a: None)
@@ -465,6 +635,8 @@ def cad_to_pdf(src: str, out: str, progress: Progress = None) -> dict:
         ctx.set_current_layout(lay)
         backend = mbackend.PyMuPdfBackend()
         fe = Frontend(ctx, backend, config=cfg)
+        texts: list = []
+        fe.pipeline._dc_texts = texts
         if progress:                                     # объекты листа и экранов в нём — полоса хода движется
             vps = sum(1 for v in lay.query("VIEWPORT") if v.dxf.get("status", 0) > 1) if not lay.is_modelspace else 0
             total = max(1, weight(lay) + vps * n_msp)
@@ -495,10 +667,16 @@ def cad_to_pdf(src: str, out: str, progress: Progress = None) -> dict:
             data = backend.get_pdf_bytes(layout.Page(420, 297, layout.Units.mm, margins=layout.Margins.all(10)),
                                          settings=layout.Settings(fit_page=True))
         one = pymupdf.open(stream=data, filetype="pdf")
+        _write_texts(one[0], texts, recorder.Player._dc_last_m)
         res.insert_pdf(one)
         one.close()
         names.append(L("Модель") if lay.is_modelspace else lay.name)
     res.set_toc([[1, n, i + 1] for i, n in enumerate(names)])
+    try:
+        res.subset_fonts()                               # из шрифтов чертежа — только нужные буквы
+    except Exception:                                    # noqa: BLE001
+        pass
+    _fix_tounicode(res)
     res.save(out, garbage=3, deflate=True)
     res.close()
     return {"pages": len(names), "names": names}

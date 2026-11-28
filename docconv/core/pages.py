@@ -55,7 +55,7 @@ def _cache_dir() -> Path:
 
 
 # версия преобразования в PDF: меняется, когда меняется отрисовка (чертежи, Office), — старый кэш не используется
-CONVERT_VERSION = "2.0.3-cad4"
+CONVERT_VERSION = "2.0.3-cad7"
 
 
 def _cache_key(path: Path) -> str:

@@ -237,6 +237,10 @@ export async function run(app) {
     const { runReal } = await import('./test_real.js');
     await runReal(app, { D, TMP, root: info.root, check, mouse, drag, click, report });
   } catch (e) { check('проверка реальных файлов без исключений', false, e.stack || String(e)); }
+  if (info.part === 'cad') try {
+    const { runCad } = await import('./test_cad.js');
+    await runCad(app, { D, TMP, root: info.root, check, mouse, drag, click, report });
+  } catch (e) { check('чертёж DWG без исключений', false, e.stack || String(e)); }
   if (info.part === 'all' || info.part === 'new') try {
     const { runNew } = await import('./test_new.js');
     await runNew(app, { D, TMP, root: info.root, check, mouse, drag, click, report });

@@ -28,6 +28,7 @@ export function openPdf(src) {
 export function forget(src) {
   const p = docs.get(src);
   docs.delete(src);
+  for (const k of [...hot.keys()]) if (k.startsWith(src + '|')) hot.delete(k);
   p?.then(d => d.destroy()).catch(() => {});
 }
 
@@ -149,8 +150,63 @@ async function drawPdf(page, pxW) {
     await pg.render({ canvasContext: topx, canvas: top, viewport: vp, background: 'rgba(0,0,0,0)', optionalContentConfigPromise: occFor(pdf, lv, lv.highlight) }).promise;
     ctx.drawImage(top, 0, 0);
   }
-  pg.cleanup();
+  keepHot(page.src, page.index, pg);
   return canvas.transferToImageBitmap();
+}
+
+// Разобранные страницы (список команд pdf.js) держатся для нескольких последних страниц: тяжёлый чертёж
+// разбирается один раз, а не при каждом шаге масштаба. Вытесненные — освобождаются.
+const hot = new Map();
+function keepHot(src, index, pg) {
+  const k = `${src}|${index}`;
+  hot.delete(k); hot.set(k, pg);
+  while (hot.size > 6) {
+    const [old, p] = hot.entries().next().value;
+    hot.delete(old);
+    try { p.cleanup(); } catch { /* страница ещё рисуется — освободится позже */ }
+  }
+}
+
+/**
+ * Часть страницы (прямоугольник rect в CSS-пикселях страницы шириной fullW) в полном разрешении —
+ * для сильного увеличения больших листов: рисуется только видимое, без огромного изображения всего листа.
+ */
+export function renderRegion(page, fullW, rect, prio = 0, isCancelled = () => false) {
+  const dpr = window.devicePixelRatio || 1;
+  const pxW = Math.round(fullW * dpr);
+  const r = { x: Math.round(rect.x * dpr), y: Math.round(rect.y * dpr), w: Math.max(1, Math.round(rect.w * dpr)), h: Math.max(1, Math.round(rect.h * dpr)) };
+  const key = `R|${page.src}|${page.index}|${page.rotate}|${pxW}|${r.x},${r.y},${r.w},${r.h}|${layerKey(page.src)}`;
+  const hit = cache.get(key);
+  if (hit) return Promise.resolve(hit.v);
+  if (pending.has(key)) return pending.get(key);
+  const p = new Promise((resolve, reject) => {
+    queue.push({
+      key, prio, resolve, reject,
+      job: async () => {
+        if (isCancelled()) throw Object.assign(new Error('cancelled'), { cancelled: true });
+        const pdf = await openPdf(page.src);
+        const pg = await pdf.getPage(page.index + 1);
+        const rot = (pg.rotate + page.rotate) % 360;
+        const base = pg.getViewport({ scale: 1, rotation: rot });
+        const vp = pg.getViewport({ scale: pxW / base.width, rotation: rot });
+        const canvas = new OffscreenCanvas(r.w, r.h);
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, r.w, r.h);
+        const lv = layerView.get(page.src);
+        await pg.render({
+          canvasContext: ctx, canvas, viewport: vp, transform: [1, 0, 0, 1, -r.x, -r.y], background: '#ffffff',
+          ...(lv ? { optionalContentConfigPromise: occFor(pdf, lv) } : {}),
+        }).promise;
+        keepHot(page.src, page.index, pg);
+        const bmp = canvas.transferToImageBitmap();
+        cache.set(key, bmp, bmp.width * bmp.height * 4);
+        return bmp;
+      },
+    });
+    pump();
+  }).finally(() => pending.delete(key));
+  pending.set(key, p);
+  return p;
 }
 
 async function drawSynthetic(page, pxW) {
