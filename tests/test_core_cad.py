@@ -60,6 +60,18 @@ def main():
             check("DWG читается и без ODA (LibreDWG)", False, e)
         finally:
             cad.oda_exe = keep
+    # надписи как в DWG из Revit/AutoCAD: стиль GOST со сжатием 0,9, коды \W.9; и кавычки «»
+    import ezdxf
+    d2 = ezdxf.new("R2018")
+    d2.styles.add("GOST Common", font="GOST_Common.ttf").dxf.width = 0.9
+    ms = d2.modelspace()
+    a = ms.add_mtext("Обустройство", dxfattribs={"style": "GOST Common", "char_height": 2.5})
+    b = ms.add_mtext("\\fGOST Common|b0|i0|c204|p34|;\\W.9;.", dxfattribs={"style": "GOST Common", "char_height": 2.5})
+    c = ms.add_mtext("«Обустройство»", dxfattribs={"style": "GOST Common", "char_height": 2.5})
+    cad._fix_mtext(d2)
+    check("надписи: сжатие стиля 0,9 подставлено, код \\W.9; исправлен, кавычки — другим шрифтом",
+          a.text.startswith("\\W0.9;") and "\\W0.9;" in b.text and "9;." not in b.plain_text() and "{\\fArial" in c.text,
+          f"{a.text[:12]!r} {b.text[-10:]!r}")
     # страницы → чертёж
     src = OUT / "export_src.pdf"
     d = pymupdf.open()

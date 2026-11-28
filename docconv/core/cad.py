@@ -147,14 +147,25 @@ def _fix_mtext(doc) -> None:
     а ezdxf их не разбирает и печатает «9;» прямо в надписи."""
     import re
     rx = re.compile(r"\\([WHTQAwhtqa])\.(\d)")
+    has_w = re.compile(r"^(\{)?(\\[fF][^;]*;)?\\W")
+    widths = {st.dxf.name.lower(): float(st.dxf.get("width", 1) or 1) for st in doc.styles}
+    gost = {st.dxf.name.lower() for st in doc.styles if "gost" in (st.dxf.get("font") or "").lower()}
     layouts = list(doc.layouts) + [b for b in doc.blocks]
     for lay in layouts:
         for e in lay.query("MTEXT"):
             t = e.text
             if "\\" in t:
-                n = rx.sub(lambda m: "\\" + m.group(1) + "0." + m.group(2), t)
-                if n != t:
-                    e.text = n
+                t = rx.sub(lambda m: "\\" + m.group(1) + "0." + m.group(2), t)
+            # коэффициент ширины стиля (GOST Common — 0,9): AutoCAD применяет его и к многострочному тексту,
+            # ezdxf — нет; без него слова шире, точки и пробелы между ними прячутся под соседними буквами
+            w = widths.get((e.dxf.get("style") or "").lower(), 1.0)
+            if abs(w - 1) > 1e-3 and not has_w.match(t):
+                t = f"\\W{w:g};" + t
+            # в шрифте GOST Common под кодами « » лежат рисунки ¼ ½ (ошибка таблицы шрифта) — кавычки другим шрифтом
+            if ("«" in t or "»" in t) and ((e.dxf.get("style") or "").lower() in gost or "gost" in t.lower()):
+                t = t.replace("«", "{\\fArial|b0|i0|c204|p34;«}").replace("»", "{\\fArial|b0|i0|c204|p34;»}")
+            if t != e.text:
+                e.text = t
 
 
 def _sheet(lay) -> tuple[float, float, list]:
@@ -184,6 +195,29 @@ def _sheet(lay) -> tuple[float, float, list]:
     return w + 2 * m, h + 2 * m, [(x0 - m, y0 - m), (x0 + w + m, y0 + h + m)]
 
 
+def _speed_up_pdf_backend() -> None:
+    """Отрисовщик ezdxf пишет всю страницу в одну фигуру PyMuPDF; Shape.finish каждый раз склеивает
+    накопленный текст содержимого, и на чертежах с десятками тысяч линий время росло квадратично
+    (лист 1438×886 мм — 2 минуты только на это). Каждые 1500 контуров фигура записывается на страницу
+    и начинается новая — содержимое то же, время линейное."""
+    from ezdxf.addons.drawing import pymupdf as mb
+    cls = mb.PyMuPdfRenderBackend
+    if getattr(cls, "_dc_fast", False):
+        return
+
+    def wrap(fn):
+        def inner(self, shape, *a, **k):
+            fn(self, shape, *a, **k)
+            self._dc_n = getattr(self, "_dc_n", 0) + 1
+            if self._dc_n % 1500 == 0 and shape is self.content_shape:
+                shape.commit()
+                self.content_shape = self.page.new_shape()
+        return inner
+    cls.finish_line = wrap(cls.finish_line)
+    cls.finish_filling = wrap(cls.finish_filling)
+    cls._dc_fast = True
+
+
 def _has_content(lay) -> bool:
     return any(e.dxftype() != "VIEWPORT" or e.dxf.get("id", 2) > 1 for e in lay)
 
@@ -192,6 +226,7 @@ def cad_to_pdf(src: str, out: str, progress: Progress = None) -> dict:
     """Листы чертежа → страницы PDF. Возвращает {"pages", "names"} (названия листов станут закладками)."""
     from ezdxf.addons.drawing import Frontend, RenderContext, config, layout
     from ezdxf.addons.drawing import pymupdf as mbackend
+    _speed_up_pdf_backend()
     p = Path(src)
     with tempfile.TemporaryDirectory(prefix="docconv_cad_") as tmp:
         dxf = str(p) if p.suffix.lower() == ".dxf" else dwg_to_dxf(str(p), str(Path(tmp) / "drawing.dxf"))
