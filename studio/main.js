@@ -147,6 +147,7 @@ function createWindow() {
   win.once('ready-to-show', () => { win.show(); if (TEST_OUT) win.focus(); });
   win.webContents.on('console-message', (e) => {
     const { level, message, sourceId, lineNumber } = e;
+    if (TEST_OUT) try { fs.appendFileSync(TEST_OUT.replace(/\.json$/i, '') + '.console.log', `${new Date().toISOString().slice(11, 19)} ${message}\n`); } catch {}   // ход автотеста
     if (level === 'error' || level === 3) { errors.push(`${message} (${sourceId}:${lineNumber})`); log('[ui] ' + message); errLog(`[интерфейс] ${message} (${sourceId}:${lineNumber})`); }
   });
   win.webContents.on('render-process-gone', (_e, d) => { errors.push('renderer gone: ' + d.reason); log('renderer gone ' + d.reason); errLog('[интерфейс] процесс завершился: ' + d.reason); });

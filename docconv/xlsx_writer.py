@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pymupdf
 from openpyxl import Workbook
+from openpyxl.cell.cell import MergedCell
 from openpyxl.comments import Comment
 from openpyxl.drawing.image import Image as XLImage
 from openpyxl.drawing.spreadsheet_drawing import AnchorMarker, TwoCellAnchor
@@ -125,26 +126,62 @@ def render_paths_png(paths: list[VectorPath], W: float, H: float, dpi: int = 200
     doc = pymupdf.open()
     page = doc.new_page(width=W * k, height=H * k)
     xs, ys = [], []
+    # поток операторов PDF пишется напрямую одним куском: через Shape.draw_*/finish/commit на чертежах
+    # с десятками тысяч линий время росло квадратично и экспорт в Excel «зависал» на минуты
+    PH = H * k
+    f = lambda v: f"{v:.3f}".rstrip("0").rstrip(".")  # noqa: E731
+    col = lambda c: " ".join(f(int(c[i:i + 2], 16) / 255) for i in (1, 3, 5)) if c else None  # noqa: E731
+    out = []
     for p in paths:
-        sh = page.new_shape()
+        seg, cur = [], None
         for it in p.items:
             op, v = it[0], [c * k for c in it[1:]]
-            if op == "l":
-                sh.draw_line(v[0:2], v[2:4])
-            elif op == "c":
-                sh.draw_bezier(v[0:2], v[2:4], v[4:6], v[6:8])
-            elif op == "re":
-                sh.draw_rect(pymupdf.Rect(*v))
-            elif op == "qu":
-                sh.draw_quad(pymupdf.Quad(v[0:2], v[2:4], v[6:8], v[4:6]))
             xs += v[0::2]
             ys += v[1::2]
-        rgb = lambda c: tuple(int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)) if c else None  # noqa: E731
-        sh.finish(color=rgb(p.stroke), fill=rgb(p.fill), width=max(p.width_mm * k, 0.1),
-                  dashes=p.dashes, closePath=p.closed, even_odd=p.even_odd)
-        sh.commit()
+            if op == "l":
+                a, b = (v[0], v[1]), (v[2], v[3])
+                if cur is None or abs(cur[0] - a[0]) > 1e-6 or abs(cur[1] - a[1]) > 1e-6:
+                    seg.append(f"{f(a[0])} {f(PH - a[1])} m")
+                seg.append(f"{f(b[0])} {f(PH - b[1])} l")
+                cur = b
+            elif op == "c":
+                a = (v[0], v[1])
+                if cur is None or abs(cur[0] - a[0]) > 1e-6 or abs(cur[1] - a[1]) > 1e-6:
+                    seg.append(f"{f(a[0])} {f(PH - a[1])} m")
+                seg.append(f"{f(v[2])} {f(PH - v[3])} {f(v[4])} {f(PH - v[5])} {f(v[6])} {f(PH - v[7])} c")
+                cur = (v[6], v[7])
+            elif op == "re":
+                x0, y0, x1, y1 = v
+                seg.append(f"{f(min(x0, x1))} {f(PH - max(y0, y1))} {f(abs(x1 - x0))} {f(abs(y1 - y0))} re")
+                cur = None
+            elif op == "qu":
+                q = [(v[0], v[1]), (v[2], v[3]), (v[4], v[5]), (v[6], v[7])]       # ul, ur, lr, ll — по кругу
+                seg.append(f"{f(q[0][0])} {f(PH - q[0][1])} m " + " ".join(f"{f(x)} {f(PH - y)} l" for x, y in q[1:]) + " h")
+                cur = None
+        if not seg:
+            continue
+        sc, fc = col(p.stroke), col(p.fill)
+        if not sc and not fc:
+            continue
+        head = ["q"]
+        if sc:
+            head.append(f"{sc} RG {f(max(p.width_mm * k, 0.1))} w 1 J 1 j")
+            if p.dashes and p.dashes.strip() not in ("", "[] 0"):
+                head.append(f"{p.dashes} d")
+        if fc:
+            head.append(f"{fc} rg")
+        if p.closed:
+            seg.append("h")
+        paint = ("B*" if p.even_odd else "B") if sc and fc else (("f*" if p.even_odd else "f") if fc else "S")
+        out.append(" ".join(head) + "\n" + "\n".join(seg) + f"\n{paint} Q")
+    xref = doc.get_new_xref()
+    doc.update_object(xref, "<<>>")
+    doc.update_stream(xref, "\n".join(out).encode("latin-1"))
+    doc.xref_set_key(page.xref, "Contents", f"{xref} 0 R")
     pad = max(p.width_mm for p in paths) * k + 1
     clip = pymupdf.Rect(min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad) & page.rect
+    # крупный лист (A0, широкие схемы) — с меньшим разрешением: картинка не больше ~40 Мп
+    dpi = int(min(dpi, (40e6 / max(1e-6, clip.width / 72 * clip.height / 72)) ** 0.5))
     pix = page.get_pixmap(dpi=dpi, clip=clip, alpha=True)
     return pix.tobytes("png"), (clip.x0 / k, clip.y0 / k, clip.x1 / k, clip.y1 / k)
 
@@ -267,6 +304,11 @@ def write_page(ws, lay: PageLayout, fonts, doc, overrides: dict):
         for l in b.lines:
             c, r = _idx(X, l.x0 - 0.3), _idx(Y, l.bbox[1])
             xc = ws.cell(row=r + 1, column=c + 1)
+            if isinstance(xc, MergedCell):                 # строка попала внутрь объединённой ячейки таблицы —
+                for rng in ws.merged_cells.ranges:          # пишем в её главную (левую верхнюю) клетку
+                    if xc.coordinate in rng:
+                        xc = ws.cell(row=rng.min_row, column=rng.min_col)
+                        break
             if xc.value not in (None, ""):
                 xc.value = f"{xc.value} {l.text}"
                 continue

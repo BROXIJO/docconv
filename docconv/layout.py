@@ -448,30 +448,47 @@ def classify_images(pm: PageModel) -> list[ImageL]:
 
 
 # ============================================================ графика
-def _seg_covered(used: list[Segment], x0, y0, x1, y1, tol=0.4) -> bool:
-    if abs(y0 - y1) < 0.05:
-        o, p, a, b = "H", y0, min(x0, x1), max(x0, x1)
-    elif abs(x0 - x1) < 0.05:
-        o, p, a, b = "V", x0, min(y0, y1), max(y0, y1)
-    else:
+class SegIndex:
+    """Отрезки таблиц/рамки по направлению и положению (корзины по 1 мм): проверка «отрезок лежит на
+    линии таблицы» без перебора всех линий — на чертежах с сотнями тысяч линий перебор шёл минутами."""
+
+    def __init__(self, segs: list[Segment]):
+        self.b: dict = {}
+        for sg in segs:
+            pos, a, b = (sg.y0, sg.x0, sg.x1) if sg.orient == "H" else (sg.x0, sg.y0, sg.y1)
+            self.b.setdefault((sg.orient, int(pos // 1)), []).append((pos, a, b))
+
+    def covered(self, x0, y0, x1, y1, tol=0.4) -> bool:
+        if abs(y0 - y1) < 0.05:
+            o, p, a, b = "H", y0, min(x0, x1), max(x0, x1)
+        elif abs(x0 - x1) < 0.05:
+            o, p, a, b = "V", x0, min(y0, y1), max(y0, y1)
+        else:
+            return False
+        k = int(p // 1)
+        for kk in (k - 1, k, k + 1):
+            for sp, sa, sb in self.b.get((o, kk), ()):
+                if abs(sp - p) <= tol and sa - tol <= a and b <= sb + tol:
+                    return True
         return False
-    for s in used:
-        if s.orient != o:
-            continue
-        sp, sa, sb = (s.y0, s.x0, s.x1) if o == "H" else (s.x0, s.y0, s.y1)
-        if abs(sp - p) <= tol and sa - tol <= a and b <= sb + tol:
-            return True
-    return False
+
+
+def _seg_covered(used: list[Segment], x0, y0, x1, y1, tol=0.4) -> bool:
+    return SegIndex(used).covered(x0, y0, x1, y1, tol)
 
 
 def split_paths(pm: PageModel, table_segs: list[Segment], frame_segs: list[Segment]):
     """Убирает из путей линии, ушедшие в таблицы; линии рамки — в отдельный слой."""
     body, fixed = [], []
+    tables, frames = SegIndex(table_segs), SegIndex(frame_segs)
+    by_path: dict = {}
+    for sg in pm.segments:
+        by_path.setdefault(sg.path_index, []).append(sg)
     for vp in pm.paths:
         if not vp.stroke:
             # тонкие залитые прямоугольники-линии таблиц
-            segs = [s for s in pm.segments if s.path_index == vp.index]
-            if segs and all(_seg_covered(table_segs, s.x0, s.y0, s.x1, s.y1) for s in segs):
+            segs = by_path.get(vp.index, [])
+            if segs and all(tables.covered(s.x0, s.y0, s.x1, s.y1) for s in segs):
                 continue
             body.append(vp)
             continue
@@ -492,9 +509,9 @@ def split_paths(pm: PageModel, table_segs: list[Segment], frame_segs: list[Segme
                 continue
             rest = []
             for e in edges:
-                if _seg_covered(frame_segs, *e):
+                if frames.covered(*e):
                     frame_items.append(["l", *e])
-                elif not _seg_covered(table_segs, *e):
+                elif not tables.covered(*e):
                     rest.append(e)
             if op != "l" and len(rest) == len(edges):
                 keep.append(it)          # прямоугольник целиком остаётся как есть

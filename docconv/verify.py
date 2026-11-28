@@ -31,6 +31,19 @@ TOL_MM = 0.5
 NORM = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2212": "-", "\u00a0": " ", "\u00ad": "-"})
 
 
+def _kill_soffice(profile: Path) -> None:
+    """Завершить процессы LibreOffice, запущенные с этим профилем (только наши, не окна пользователя)."""
+    if os.name != "nt":
+        return
+    key = profile.as_uri().replace("'", "''")
+    ps = (f"Get-CimInstance Win32_Process -Filter \"Name like 'soffice%'\" | "
+          f"Where-Object {{ $_.CommandLine -like '*{key}*' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}")
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=30, creationflags=NO_WINDOW)
+    except Exception:                                   # noqa: BLE001 — не удалось — повтор всё равно попробуем
+        pass
+
+
 def render_to_pdf(src: Path, out_dir: Path, timeout: int = 180) -> Path:
     """DOCX/XLSX → PDF через LibreOffice (отдельный профиль, без интерфейса)."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -44,10 +57,25 @@ def render_to_pdf(src: Path, out_dir: Path, timeout: int = 180) -> Path:
         if soffice is None:
             raise MissingTool("Для этой функции нужен бесплатный LibreOffice, а он не найден на компьютере.\n"
                               f"Установите его с {LIBREOFFICE_URL} и повторите.")
-        cmd = [str(soffice), f"-env:UserInstallation={profile.as_uri()}", "--headless", "--norestore",
-               "--convert-to", "pdf", "--outdir", str(tmp), str(src_tmp)]
-        r = subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=NO_WINDOW)
         produced = tmp / "in.pdf"
+
+        def convert(prof: Path):
+            cmd = [str(soffice), f"-env:UserInstallation={prof.as_uri()}", "--headless", "--norestore",
+                   "--convert-to", "pdf", "--outdir", str(tmp), str(src_tmp)]
+            return subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=NO_WINDOW)
+        try:
+            r = convert(profile)
+        except subprocess.TimeoutExpired:
+            r = None
+        if not produced.exists():
+            # зависший LibreOffice от прошлого раза держит общий профиль, и новая конвертация ждёт его:
+            # завершаем такие процессы и повторяем с чистым временным профилем
+            _kill_soffice(profile)
+            try:
+                r = convert(tmp / "profile")
+            except subprocess.TimeoutExpired:
+                _kill_soffice(tmp / "profile")
+                raise RuntimeError(f"LibreOffice не ответил за {timeout} с при преобразовании {src.name}.") from None
         if not produced.exists():
             raise RuntimeError(f"LibreOffice не смог сконвертировать {src.name}: "
                                f"{r.stdout.decode(errors='ignore')} {r.stderr.decode(errors='ignore')}")

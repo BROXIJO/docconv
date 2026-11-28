@@ -54,9 +54,13 @@ def _cache_dir() -> Path:
     return d
 
 
+# версия преобразования в PDF: меняется, когда меняется отрисовка (чертежи, Office), — старый кэш не используется
+CONVERT_VERSION = "2.0.3-cad2"
+
+
 def _cache_key(path: Path) -> str:
     st = path.stat()
-    return hashlib.sha1(f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+    return hashlib.sha1(f"{CONVERT_VERSION}|{path.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
 
 
 def import_file(path: str, progress: Progress = None) -> dict:

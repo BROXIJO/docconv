@@ -122,10 +122,10 @@ class PdfParser:
         return pm
 
     def _pt(self, x: float, y: float) -> tuple[float, float]:
-        if self._mat is not None:
-            p = pymupdf.Point(x, y) * self._mat
-            x, y = p.x, p.y
-        return mm(x), mm(y)
+        m = self._mat
+        if m is not None:                       # арифметикой: объекты Point на миллионе точек — десятки секунд
+            x, y = m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f
+        return x * PT_TO_MM, y * PT_TO_MM
 
     def _box(self, b) -> tuple[float, float, float, float]:
         r = pymupdf.Rect(b)
@@ -281,7 +281,15 @@ class PdfParser:
 
     # ------------------------------------------------------------------ images
     def _images(self, page, pm: PageModel) -> None:
-        for info in page.get_image_info(xrefs=True):
+        infos = page.get_image_info(xrefs=True)
+        # порядок рисования картинок — номер в журнале операций страницы (как seqno у векторов): по нему
+        # писатели решают, что лежит выше — картинка или графика (белая «замазка» поверх чёрной заливки)
+        try:
+            log = [i for i, (kind, _r) in enumerate(page.get_bboxlog()) if "image" in kind or "imgmask" in kind]
+        except Exception:                                   # noqa: BLE001
+            log = []
+        order = log if len(log) == len(infos) else [-1] * len(infos)
+        for k, info in enumerate(infos):
             xref = info.get("xref", 0)
             has_alpha = bool(info.get("has-mask"))
             if not has_alpha and xref:
@@ -294,7 +302,7 @@ class PdfParser:
                 bbox=self._box(info["bbox"]), xref=xref, width_px=info["width"], height_px=info["height"],
                 colorspace=info.get("cs-name", ""), bpc=info.get("bpc", 8), has_alpha=has_alpha,
                 angle_deg=round(math.degrees(math.atan2(t[1], t[0])), 2),
-                dpi=(info.get("xres", 0), info.get("yres", 0)), seqno=info.get("number", -1),
+                dpi=(info.get("xres", 0), info.get("yres", 0)), seqno=order[k],
             ))
 
     # ------------------------------------------------------------------ scan

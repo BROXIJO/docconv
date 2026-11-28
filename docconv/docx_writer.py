@@ -44,12 +44,22 @@ NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
       'mc:Ignorable="w14 wp14"')
 
 
+# Word не допускает лист больше 22 дюймов (558,8 мм): крупные листы (A1, A0, широкие схемы) уменьшаются
+# целиком — размеры, шрифты и толщины линий в одном масштабе _K (для обычных листов 1)
+WORD_MAX_MM = 558.0
+_K = 1.0
+
+
+def page_scale(w_mm: float, h_mm: float) -> float:
+    return min(1.0, WORD_MAX_MM / max(w_mm, 1e-6), WORD_MAX_MM / max(h_mm, 1e-6))
+
+
 def tw(mm: float) -> int:
-    return int(round(mm * TW))
+    return int(round(mm * TW * _K))
 
 
 def emu(mm: float) -> int:
-    return int(round(mm * EMU))
+    return int(round(mm * EMU * _K))
 
 
 _BAD_XML = re.compile("[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\ufffe\\uffff]|[\\ud800-\\udfff]")
@@ -139,7 +149,7 @@ def run_xml(text: str, span, typo: Typo, spacing_tw: int, opts: DocxOptions) -> 
         rpr.append(f'<w:color w:val="{span.color[1:].upper()}"/>')
     if spacing_tw:
         rpr.append(f'<w:spacing w:val="{spacing_tw}"/>')
-    hs = int(round(span.size_pt * 2))
+    hs = max(1, int(round(span.size_pt * 2 * _K)))
     rpr.append(f'<w:sz w:val="{hs}"/><w:szCs w:val="{hs}"/>')
     if opts.highlight_low_conf and 0 <= span.conf < LOW_CONF:
         rpr.append('<w:highlight w:val="yellow"/>')
@@ -155,7 +165,7 @@ def piece_runs(p: list[LChar], typo: Typo, opts: DocxOptions) -> str:
     s_mm = (actual - natural) / (n - 1) if n > 1 else 0.0
     lim = p[0].span.size_pt / MM_TO_PT * 0.6
     s_mm = max(-lim, min(lim, s_mm))
-    s_tw = s_mm * TW
+    s_tw = s_mm * TW * _K
     spacing = []
     prev = 0
     for k in range(n):
@@ -333,7 +343,7 @@ def _dash_xml(dashes: str | None, width_mm: float) -> str:
         return ""
     if len(nums) % 2:
         nums = nums * 2
-    wpt = max(width_mm * MM_TO_PT, 0.1)
+    wpt = max(width_mm * MM_TO_PT * _K, 0.1)
     ds = "".join(f'<a:ds d="{int(nums[i] / wpt * 100000)}" sp="{int(nums[i + 1] / wpt * 100000)}"/>'
                  for i in range(0, len(nums), 2))
     return f"<a:custDash>{ds}</a:custDash>"
@@ -412,7 +422,7 @@ def _border(side: str, b) -> str:
     if not b:
         return f'<w:{side} w:val="nil"/>'
     width, color = b
-    sz = max(2, min(96, int(round(width * MM_TO_PT * 8))))
+    sz = max(2, min(96, int(round(width * MM_TO_PT * 8 * _K))))
     col = (color or "#000000")[1:].upper()
     return f'<w:{side} w:val="single" w:sz="{sz}" w:space="0" w:color="{col}"/>'
 
@@ -539,13 +549,20 @@ def image_bytes(doc: pymupdf.Document, img: ImageL, page_index: int | None = Non
             r = pymupdf.Rect(*(v * MM_TO_PT for v in img.item.bbox))
             if page.rotation:
                 r = (r * page.derotation_matrix).normalize()
-            dpi = max(72, min(300, (img.item.dpi[0] or 200)))
-            return page.get_pixmap(clip=r, dpi=dpi, alpha=False).tobytes("png"), "png"
+            return _page_crop(page, r), "png"
     if img.kind == "scan_background":
         info = doc.extract_image(xref)
         if info and info.get("ext") in ("jpeg", "jpg", "png"):
             return info["image"], "jpeg" if info["ext"] in ("jpeg", "jpg") else "png"
     pix = pymupdf.Pixmap(doc, xref)
+    if doc.xref_get_key(xref, "ImageMask")[1] == "true" and page_index is not None:
+        # трафарет закрашивается текущим цветом заливки (часто белым — «замазка» под штампом), а цвет
+        # в самой картинке не хранится: берём фрагмент отрисованной страницы — ровно то, что видно в PDF
+        page = doc[page_index]
+        r = pymupdf.Rect(*(v * MM_TO_PT for v in img.item.bbox))
+        if page.rotation:
+            r = (r * page.derotation_matrix).normalize()
+        return _page_crop(page, r), "png"
     smask = doc.xref_get_key(xref, "SMask")
     if smask[0] == "xref":
         mask = pymupdf.Pixmap(doc, int(smask[1].split()[0]))
@@ -590,6 +607,30 @@ def _stencil_png(doc: pymupdf.Document, pix: pymupdf.Pixmap, mask_xref: int) -> 
     buf = io.BytesIO()
     Image.fromarray(rgba, "RGBA").save(buf, "PNG")
     return buf.getvalue()
+
+
+_crop_cache: dict = {}
+
+
+def _page_crop(page: pymupdf.Page, r: pymupdf.Rect) -> bytes:
+    """Фрагмент отрисованной страницы (для встроенных картинок без номера объекта). Страница рисуется
+    один раз и запоминается: на чертежах встречаются тысячи таких картинок, и отрисовка страницы
+    на каждую занимала минуты."""
+    key = (id(page.parent), page.number)
+    if _crop_cache.get("key") != key:
+        w_in, h_in = page.rect.width / 72, page.rect.height / 72
+        dpi = int(min(200, (60e6 / max(1e-6, w_in * h_in)) ** 0.5))
+        _crop_cache.clear()
+        _crop_cache.update(key=key, dpi=dpi, pix=page.get_pixmap(dpi=dpi, alpha=False))
+    pix, k = _crop_cache["pix"], _crop_cache["dpi"] / 72
+    m = page.rotation_matrix if page.rotation else pymupdf.Identity
+    vr = (r * m).normalize()                              # область в координатах отрисовки (видимой страницы)
+    ir = pymupdf.IRect(int(vr.x0 * k), int(vr.y0 * k), int(vr.x1 * k) + 1, int(vr.y1 * k) + 1) & pix.irect
+    if ir.is_empty:
+        ir = pymupdf.IRect(0, 0, 1, 1)
+    out = pymupdf.Pixmap(pix.colorspace, ir, False)
+    out.copy(pix, ir)
+    return out.tobytes("png")
 
 
 def _plain(pix: pymupdf.Pixmap) -> bool:
@@ -642,8 +683,11 @@ def page_content(lay: PageLayout, typo: Typo, opts: DocxOptions, ids: Ids, pkg: 
     if lay.body_paths:
         # графика на картинке (подписи и размеры на схеме, часто — буквы в виде контуров) в PDF рисуется
         # поверх неё; у картинки бывает непрозрачный белый фон — ставим такую графику выше картинок
-        boxes = [im.item.bbox for im in lay.images if im.kind != "scan_background"]
-        on_img = lambda p: any(p.bbox[0] < b[2] and b[0] < p.bbox[2] and p.bbox[1] < b[3] and b[1] < p.bbox[3] for b in boxes)
+        # ... но только если в PDF она нарисована после картинки (порядок известен — seqno); то, что лежало
+        # под картинкой (например, заливка, которую картинка закрывает белым), остаётся под ней
+        boxes = [(im.item.bbox, im.item.seqno) for im in lay.images if im.kind != "scan_background"]
+        on_img = lambda p: any(p.bbox[0] < b[2] and b[0] < p.bbox[2] and p.bbox[1] < b[3] and b[1] < p.bbox[3]  # noqa: E731
+                               and (sq < 0 or p.seqno < 0 or p.seqno > sq) for b, sq in boxes)
         over = [p for p in lay.body_paths if on_img(p)]
         under = [p for p in lay.body_paths if not on_img(p)]
         if under:
@@ -732,6 +776,8 @@ def write_docx(layouts: list[PageLayout], choices: dict[str, FontChoice], pdf_pa
     body = []
     for n, lay in enumerate(layouts):
         header_rid = None
+        global _K
+        _K = page_scale(lay.page.width_mm, lay.page.height_mm)
         has_fixed = bool(lay.fixed_paths or lay.stamps)
         if opts.stamp_mode == "header" and has_fixed:
             hname = f"header{len(pkg.headers) + 1}.xml"

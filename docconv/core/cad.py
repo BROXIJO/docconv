@@ -137,6 +137,53 @@ def _resolve_images(doc, base: Path) -> None:
                 idef.dxf.filename = str(cand)
 
 
+# форматы листов, мм (ГОСТ 2.301: основные и дополнительные кратные)
+FORMATS = [(210, 297), (297, 420), (420, 594), (594, 841), (841, 1189), (297, 630), (297, 841), (297, 1051),
+           (420, 891), (420, 1189), (594, 1261), (594, 1682), (841, 1783), (841, 2378), (216, 279), (216, 356), (279, 432)]
+
+
+def _fix_mtext(doc) -> None:
+    """Коды многострочного текста без нуля перед точкой (\\W.9; \\H.5x; \\T.8;) — так пишет AutoCAD,
+    а ezdxf их не разбирает и печатает «9;» прямо в надписи."""
+    import re
+    rx = re.compile(r"\\([WHTQAwhtqa])\.(\d)")
+    layouts = list(doc.layouts) + [b for b in doc.blocks]
+    for lay in layouts:
+        for e in lay.query("MTEXT"):
+            t = e.text
+            if "\\" in t:
+                n = rx.sub(lambda m: "\\" + m.group(1) + "0." + m.group(2), t)
+                if n != t:
+                    e.text = n
+
+
+def _sheet(lay) -> tuple[float, float, list]:
+    """Размер листа (мм) и рисуемая область в координатах листа. Если в листе задана бумага — по ней;
+    иначе (так бывает у листов, сохранённых без настроек печати) — по рамке: границы содержимого листа,
+    приведённые к ближайшему формату ГОСТ."""
+    d = lay.dxf_layout.dxf
+    W, H = d.get("paper_width", 0) or 0, d.get("paper_height", 0) or 0
+    if W > 10 and H > 10:
+        left, bottom = d.get("left_margin", 0) or 0, d.get("bottom_margin", 0) or 0
+        if d.get("plot_rotation", 0) in (1, 3):
+            W, H = H, W
+        return W, H, [(-left, -bottom), (W - left, H - bottom)]
+    from ezdxf import bbox
+    ents = [e for e in lay if not (e.dxftype() == "VIEWPORT" and e.dxf.get("id", 2) == 1)]
+    ext = bbox.extents(ents, fast=True)
+    if not ext.has_data:
+        return 420, 297, None
+    x0, y0 = ext.extmin.x, ext.extmin.y
+    w, h = ext.size.x, ext.size.y
+    for a, b in FORMATS:
+        for fw, fh in ((a, b), (b, a)):
+            if abs(w - fw) <= max(3, fw * 0.02) and abs(h - fh) <= max(3, fh * 0.02):
+                cx, cy = x0 + w / 2, y0 + h / 2
+                return fw, fh, [(cx - fw / 2, cy - fh / 2), (cx + fw / 2, cy + fh / 2)]
+    m = 5
+    return w + 2 * m, h + 2 * m, [(x0 - m, y0 - m), (x0 + w + m, y0 + h + m)]
+
+
 def _has_content(lay) -> bool:
     return any(e.dxftype() != "VIEWPORT" or e.dxf.get("id", 2) > 1 for e in lay)
 
@@ -150,6 +197,7 @@ def cad_to_pdf(src: str, out: str, progress: Progress = None) -> dict:
         dxf = str(p) if p.suffix.lower() == ".dxf" else dwg_to_dxf(str(p), str(Path(tmp) / "drawing.dxf"))
         doc = _read_dxf(dxf)
     doc.filename = str(p)                                # относительные пути картинок — от папки чертежа
+    _fix_mtext(doc)
     _resolve_images(doc, p.parent)
     cfg = config.Configuration(background_policy=config.BackgroundPolicy.WHITE,
                                color_policy=config.ColorPolicy.COLOR,
@@ -168,16 +216,17 @@ def cad_to_pdf(src: str, out: str, progress: Progress = None) -> dict:
         ctx.set_current_layout(lay)
         backend = mbackend.PyMuPdfBackend()
         Frontend(ctx, backend, config=cfg).draw_layout(lay, finalize=True)
+        box = None
         if lay.is_modelspace:
             page = layout.Page(420, 297, layout.Units.mm, margins=layout.Margins.all(10))    # модель — на A3, вписать
             settings = layout.Settings(fit_page=True)
         else:
-            page = layout.Page.from_dxf_layout(lay)
-            if page.width < 10 or page.height < 10:
-                page = layout.Page(420, 297, layout.Units.mm)
+            w, h, box = _sheet(lay)
+            page = layout.Page(w, h, layout.Units.mm)
             settings = layout.Settings(fit_page=False, scale=1)
         try:
-            data = backend.get_pdf_bytes(page, settings=settings)
+            from ezdxf.math import BoundingBox2d
+            data = backend.get_pdf_bytes(page, settings=settings, render_box=BoundingBox2d(box) if box else None)
         except Exception:                                # noqa: BLE001 — лист без размеров бумаги: вписать в A3
             data = backend.get_pdf_bytes(layout.Page(420, 297, layout.Units.mm, margins=layout.Margins.all(10)),
                                          settings=layout.Settings(fit_page=True))
@@ -224,6 +273,8 @@ def _image_png(doc: pymupdf.Document, xref: int) -> tuple[bytes, tuple[int, int]
     """PNG картинки PDF с прозрачностью (SMask и маска-трафарет /Mask), как при экспорте в Word."""
     from ..docx_writer import _plain, _stencil_png, pixmap_png
     pix = pymupdf.Pixmap(doc, xref)
+    if doc.xref_get_key(xref, "ImageMask")[1] == "true":
+        raise ValueError("трафарет: цвет заливки не известен — область берётся с отрисованной страницы")
     smask = doc.xref_get_key(xref, "SMask")
     stencil = doc.xref_get_key(xref, "Mask")
     if smask[0] == "xref":
@@ -275,9 +326,9 @@ def pdf_to_cad(src: str, out: str, progress: Progress = None) -> dict:
         first = first or name
         m = page.rotation_matrix if page.rotation else pymupdf.Matrix(1, 1)
 
-        def P(x, y, m=m, H=H):
-            q = pymupdf.Point(x, y) * m
-            return (q.x * PT_MM, H - q.y * PT_MM)                 # PDF: y вниз, DXF: y вверх
+        def P(x, y, m=(m.a, m.b, m.c, m.d, m.e, m.f), H=H):    # арифметикой: на сотнях тысяч точек — секунды
+            qx, qy = m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]
+            return (qx * PT_MM, H - qy * PT_MM)                   # PDF: y вниз, DXF: y вверх
 
         for d in page.get_drawings():
             stroke, fill = _hex(d.get("color")), _hex(d.get("fill"))

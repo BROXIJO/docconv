@@ -1331,7 +1331,9 @@ export class Editor {
     const sel = window.getSelection(); sel.selectAllChildren(box); if (e.type === 'text' && !e.text) sel.collapseToEnd();
     box.addEventListener('keydown', ev => {
       ev.stopPropagation();
-      if (ev.key === 'Escape') { ev.preventDefault(); this.finishText(true); }
+      // Esc: правку строки документа — отменить; в текстовом блоке — закончить ввод и сохранить набранное
+      // (раньше Esc стирал только что набранный текст — выглядело так, будто текст «не добавляется»)
+      if (ev.key === 'Escape') { ev.preventDefault(); this.finishText(e.type === 'textedit'); }
       if (ev.key === 'Enter' && (e.type === 'textedit' || ev.ctrlKey)) { ev.preventDefault(); this.finishText(); }
     });
     box.addEventListener('blur', () => setTimeout(() => { if (this.editing?.el === box) this.finishText(); }, 0));
