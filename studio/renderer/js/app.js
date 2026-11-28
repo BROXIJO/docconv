@@ -398,7 +398,7 @@ class App {
   }
   /** Объединение сразу нескольких файлов в новый документ (без открытого документа): выбор, порядок, сборка. */
   async mergeFilesDialog(initial = null) {
-    let files = initial || await host.openDialog({ title: 'Объединить файлы', filters: OPEN_FILTERS });
+    let files = initial || this.testHooks?.openFiles || await host.openDialog({ title: 'Объединить файлы', filters: OPEN_FILTERS });
     if (!files.length) return null;
     const list = h('div', { class: 'merge-list' });
     const name = p => p.split(/[\\/]/).pop();

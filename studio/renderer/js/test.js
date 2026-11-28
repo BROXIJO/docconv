@@ -229,6 +229,10 @@ export async function run(app) {
     const { runFixes } = await import('./test_fixes.js');
     await runFixes(app, { D, TMP, root: info.root, check, mouse, drag, click, report });
   } catch (e) { check('проверка исправлений без исключений', false, e.stack || String(e)); }
+  if (info.part === 'merge') try {
+    const { runMerge } = await import('./test_merge.js');
+    await runMerge(app, { D, TMP, root: info.root, check, mouse, drag, click, report });
+  } catch (e) { check('объединение без исключений', false, e.stack || String(e)); }
   if (info.part === 'real') try {
     const { runReal } = await import('./test_real.js');
     await runReal(app, { D, TMP, root: info.root, check, mouse, drag, click, report });
