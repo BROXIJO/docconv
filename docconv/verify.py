@@ -44,6 +44,31 @@ def _kill_soffice(profile: Path) -> None:
         pass
 
 
+def _soffice_running(profile: Path) -> bool:
+    """Есть ли процесс LibreOffice с этим профилем (тогда его файл блокировки — настоящий)."""
+    if os.name != "nt":
+        return False
+    key = profile.as_uri().replace("'", "''")
+    ps = (f"@(Get-CimInstance Win32_Process -Filter \"Name like 'soffice%'\" | "
+          f"Where-Object {{ $_.CommandLine -like '*{key}*' }}).Count")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=30, creationflags=NO_WINDOW)
+        return (r.stdout.decode(errors="ignore").strip() or "0") != "0"
+    except Exception:                                   # noqa: BLE001 — не знаем — блокировку не трогаем
+        return True
+
+
+def _clear_stale_lock(profile: Path) -> None:
+    """Файл блокировки профиля, оставшийся после аварийно завершённого LibreOffice: новый запуск видит его,
+    ищет «уже запущенную копию» и молча ждёт (так зависало открытие Word/Excel). Удаляем, если копии нет."""
+    lock = profile / ".lock"
+    if lock.exists() and not _soffice_running(profile):
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
+
 def render_to_pdf(src: Path, out_dir: Path, timeout: int = 180) -> Path:
     """DOCX/XLSX → PDF через LibreOffice (отдельный профиль, без интерфейса)."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -63,6 +88,7 @@ def render_to_pdf(src: Path, out_dir: Path, timeout: int = 180) -> Path:
             cmd = [str(soffice), f"-env:UserInstallation={prof.as_uri()}", "--headless", "--norestore",
                    "--convert-to", "pdf", "--outdir", str(tmp), str(src_tmp)]
             return subprocess.run(cmd, capture_output=True, timeout=timeout, creationflags=NO_WINDOW)
+        _clear_stale_lock(profile)
         try:
             r = convert(profile)
         except subprocess.TimeoutExpired:
